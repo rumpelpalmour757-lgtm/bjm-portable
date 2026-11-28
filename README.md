@@ -72,6 +72,7 @@ BJM 的协议规定如何交付和验收。本地脚本用于核对证据，图�
 | 输入检查点，判断哪些证据仍适用于当前版本 | [本地核验脚本](references/runtime.md) |
 | 匿名比较两版成果，核对收回的选票 | [匿名对照与收票](references/blind-review.md) |
 | 并行执行任务，用 SQLite 保存进度和审批记录 | [图执行器与本地演示](graph-runtime/README.md) |
+| 排查 Agent 误报完成、重复重试或中断后无法续跑 | [Agent 执行流程加固](.agents/skills/stabilize-agent-harness/SKILL.md) |
 
 <a name="能给人带来什么"></a>
 
