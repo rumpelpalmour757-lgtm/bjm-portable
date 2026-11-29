@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BJM 通用迁移包 v1.12.1 · 离线交互展示台（BJM v3.2）</title>
+  <meta name="description" content="Builder–Judge–Manager（BJM v3.2）通用迁移包交互展示台：01–05 主循环拆解、9 种任务意图 × 7 类领域路由器、26 个 Agent Skills 0.6.18 工程模块检索、检查点版本漂移 RECHECK 演示与诚实验证边界。零外部依赖，离线可用。">
+  <link rel="icon" type="image/svg+xml" href="images/logo.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <img src="images/logo.svg" alt="BJM 通用迁移包图标">
+        <div>
+          <div class="brand-title">BJM 通用迁移包 <span class="badge badge-accent">v1.12.1 · BJM v3.2 · MIT</span></div>
+          <div class="brand-sub">Builder 产出 · Judge 核对 · Manager 决定 · 离线零依赖交互展示台</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span class="pill-status" title="本页面零外部 CDN、零遥测请求，双击本地 HTML 即可运行"><span class="dot-pulse"></span>离线零外联</span>
+        <button type="button" class="btn btn-sm" id="themeToggle" aria-label="切换浅色或深色主题">深色模式</button>
+        <a class="btn btn-sm btn-navy" href="https://github.com/rumpelpalmour757-lgtm/bjm-portable" target="_blank" rel="noopener">GitHub 仓库</a>
+      </div>
+    </div>
+    <nav class="tabbar-wrap" aria-label="展示台功能切换">
+      <div class="tabbar" role="tablist">
+        <button type="button" class="tab-btn active" id="tab-overview" role="tab" aria-selected="true" aria-controls="panel-overview" data-tab="overview">总览与主循环</button>
+        <button type="button" class="tab-btn" id="tab-router" role="tab" aria-selected="false" aria-controls="panel-router" data-tab="router">任务路由器与起手提示词</button>
+        <button type="button" class="tab-btn" id="tab-modules" role="tab" aria-selected="false" aria-controls="panel-modules" data-tab="modules">26 个工程模块与检查点恢复</button>
+        <button type="button" class="tab-btn" id="tab-verify" role="tab" aria-selected="false" aria-controls="panel-verify" data-tab="verify">验证边界与下载</button>
+      </div>
+    </nav>
+  </header>
+
+  <main class="container">
+    <!-- ==================== Tab 1: 总览与主循环 ==================== -->
+    <section id="panel-overview" class="panel active" role="tabpanel" aria-labelledby="tab-overview">
+      <div class="hero">
+        <div class="hero-eyebrow">BJM v3.2 · v1.12.1 · MIT LICENSE</div>
+        <h1>Builder 产出，Judge 核对，Manager 决定下一步，采纳由你定</h1>
+        <p class="hero-lead">
+          一套能随项目迁移的 AI 智能体工作流。你可以把单文件 <code>SKILL.md</code> 直接当提示词交给 AI，无需安装 Python；遇到多步依赖、版本漂移或并行联审时，再用内置的只读核验脚本 <code>scripts/workflow.py</code>、26 个工程模块与 SQLite 图执行器收住证据和边界。
+        </p>
+        <div class="hero-cta">
+          <button type="button" class="btn btn-primary" data-jump="router">打开任务路由器</button>
+          <a class="btn btn-navy" href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/releases/download/v1.12.1/bjm-portable-v1.12.1.zip" target="_blank" rel="noopener">下载完整包 v1.12.1 (ZIP)</a>
+          <a class="btn" href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/blob/main/SKILL.md" target="_blank" rel="noopener">在 GitHub 查看 SKILL.md</a>
+        </div>
+        <div class="grid-4">
+          <div class="stat-box">
+            <div class="stat-val">9 种任务意图</div>
+            <div class="stat-label">覆盖转换、解释、审查、修复、修订、新建、研究、维护与发布</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-val">26 个工程模块</div>
+            <div class="stat-label">内置 Agent Skills 0.6.18，按需只读加载</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-val">v1.12.1 / BJM v3.2</div>
+            <div class="stat-label">含只读核验脚本、匿名收票与图执行器 v0.1.9</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-val">0 外部依赖</div>
+            <div class="stat-label">单文件即可开用；本地脚本仅依赖 Python 标准库</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 全景流程图 -->
+      <div class="card section">
+        <div class="section-head">
+          <div>
+            <h2>BJM 主循环全景图</h2>
+            <p>先锁定交付物与依据，再分角色产出、核对与裁决；材料换版时靠检查点只重查受影响项。</p>
+          </div>
+          <span class="badge badge-accent">协议 BJM v3.2</span>
+        </div>
+        <figure class="diagram-frame">
+          <img src="images/bjm-loop.svg" width="1200" height="496" alt="BJM 的主流程：明确交付和依据，Builder 产出，Judge 用原始要求、实际证据和当前成果核对，Manager 放行、重查、返修（初稿后默认最多三次）或停下，用户决定采不采纳；复杂任务保存检查点，断了能接着做">
+        </figure>
+        <p class="diagram-caption">
+          图中 01–05 对应下方交互步骤拆解。点击任意一步，可查看该步骤在 <code>references/bjm-v3.2.md</code> 中的具体职责、结构化交接与硬护栏。
+        </p>
+      </div>
+
+      <!-- 交互式 01–05 步骤拆解器 -->
+      <div class="card section">
+        <div class="section-head">
+          <div>
+            <h2>01–05 交互式步骤拆解器</h2>
+            <p>点击每一步，查看角色边界、结构化产出与 Manager 四态裁决逻辑。</p>
+          </div>
+          <span class="badge">基于 references/bjm-v3.2.md</span>
+        </div>
+        <div class="step-grid" id="stepButtons" role="group" aria-label="BJM 主循环 01 至 05 步"></div>
+        <div class="step-detail" id="stepDetailPanel" aria-live="polite"></div>
+      </div>
+
+      <!-- 三条核心设计原则 & 适用分工提示 -->
+      <div class="grid-3 section">
+        <div class="card">
+          <div class="badge badge-accent">设计原则 §4.1</div>
+          <h3 style="margin:10px 0 6px; font-size:16px; color:var(--ink-strong);">验证必须参照外部依据</h3>
+          <p style="margin:0; font-size:13.6px; color:var(--muted);">测试套件、原始文档、验收清单或预注册标准均可作为参照。Judge 必须填写 <code>Checked against</code>，说不出参照物的裁决不算裁决。</p>
+        </div>
+        <div class="card">
+          <div class="badge badge-accent">设计原则 §4.2</div>
+          <h3 style="margin:10px 0 6px; font-size:16px; color:var(--ink-strong);">传结构化交接，不传模糊对话</h3>
+          <p style="margin:0; font-size:13.6px; color:var(--muted);">Builder 自报假设与缺口，Judge 指出具体位置与实际影响，Manager 按预定路由表行动，避免“再优化一版”式的失控空转。</p>
+        </div>
+        <div class="card">
+          <div class="badge badge-accent">设计原则 §4.3</div>
+          <h3 style="margin:10px 0 6px; font-size:16px; color:var(--ink-strong);">显式退出与范围分工</h3>
+          <p style="margin:0; font-size:13.6px; color:var(--muted);">初稿后默认最多返修 3 次（用户自定上限优先），用完即交接成果与缺口。中文小说长篇写作、续写、改稿与审稿请改用同系列的 <a href="https://rumpelpalmour757-lgtm.github.io/novel-workshop/" target="_blank" rel="noopener">小说写作工坊</a>。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== Tab 2: 任务路由器与起手提示词 ==================== -->
+    <section id="panel-router" class="panel" role="tabpanel" aria-labelledby="tab-router">
+      <div class="card">
+        <div class="section-head">
+          <div>
+            <h2>任务路由器与起手提示词生成器</h2>
+            <p>逻辑与 <code>scripts/workflow.py route</code> 及 <code>SKILL.md</code> 严格对齐：先确定 9 种意图之一，再补充 7 类领域验收标准。</p>
+          </div>
+          <span class="badge badge-ok">与 workflow.py 100% 同步</span>
+        </div>
+
+        <div style="margin-bottom:14px;">
+          <div style="font-size:13px; font-weight:700; color:var(--ink-strong); margin-bottom:8px;">1. 选择任务意图（9 种）</div>
+          <div class="chip-row" id="intentChips" role="group" aria-label="选择任务意图"></div>
+        </div>
+
+        <div style="margin-bottom:14px;">
+          <div style="font-size:13px; font-weight:700; color:var(--ink-strong); margin-bottom:8px;">2. 选择适用领域（7 类）</div>
+          <div class="chip-row" id="domainChips" role="group" aria-label="选择适用领域"></div>
+        </div>
+
+        <div class="form-grid">
+          <div class="field" style="grid-column: 1 / -1;">
+            <label for="routerTaskDesc">3. 可选：补充一句你的具体任务说明（会实时写入下方起手提示词）</label>
+            <input type="text" id="routerTaskDesc" placeholder="例如：核对附件里的原稿和排版稿，检查标题顺序、表格数值和脚注是否一致">
+            <div class="field-hint">留空时会自动生成该意图 + 领域的标准占位示例；所有内容仅在本地浏览器生成，不上传任何数据。</div>
+          </div>
+        </div>
+
+        <div class="toggle-group">
+          <label class="checkbox-row">
+            <input type="checkbox" id="routerIsolatedJudge">
+            要求独立隔离审查（<code>requires_isolation: true</code>，另开会话或隔离上下文核对）
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="routerComplexToggle">
+            多依赖 / 复杂任务（<code>--complex</code>，将深度切至 <code>structured</code> 并分批验证）
+          </label>
+        </div>
+      </div>
+
+      <!-- 路由输出摘要 -->
+      <div class="card section">
+        <div class="section-head">
+          <div>
+            <h2>推荐检查、交付契约与停止边界</h2>
+            <p>先按意图决定行动范围，再叠加领域检查与可选软件工程模块。</p>
+          </div>
+          <div class="route-meta-row" style="margin:0;">
+            <span class="badge badge-accent" id="routeMethodBadge">—</span>
+            <span class="badge" id="routeDepthBadge">—</span>
+          </div>
+        </div>
+
+        <div class="grid-3">
+          <div class="info-box">
+            <h3>交付契约（Deliverable Contract）</h3>
+            <p id="routeSummaryDeliverable"></p>
+          </div>
+          <div class="info-box">
+            <h3>领域核对重点（references/methods.md）</h3>
+            <p id="routeDomainRule"></p>
+          </div>
+          <div class="info-box">
+            <h3>停止与失败边界（§5.3 / §7.1）</h3>
+            <p id="routeSummaryBoundary"></p>
+          </div>
+        </div>
+
+        <div class="grid-2" style="margin-top:16px;">
+          <div class="info-box">
+            <h3>建议检查项（<code>checks</code>）</h3>
+            <ul class="check-pill-list" id="routeChecksList"></ul>
+          </div>
+          <div class="info-box">
+            <h3>推荐工程模块（<code>modules</code>）</h3>
+            <div id="routeModulesList" style="margin-top:8px;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 起手提示词与 CLI 命令 -->
+      <div class="grid-2 section">
+        <div class="card">
+          <div class="code-toolbar">
+            <strong>可直接粘贴的中文起手提示词（配合 <code>SKILL.md</code>）</strong>
+            <button type="button" class="btn btn-sm btn-primary" id="copyPromptBtn">复制提示词</button>
+          </div>
+          <div class="code-wrap">
+            <pre class="code-block code-block-wrap" id="starterPromptOutput"></pre>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="code-toolbar">
+            <strong>本地只读路由命令（<code>scripts/workflow.py</code>）</strong>
+            <button type="button" class="btn btn-sm btn-primary" id="copyCliBtn">复制 CLI 命令</button>
+          </div>
+          <div class="code-wrap">
+            <pre class="code-block" id="routeCliOutput"></pre>
+          </div>
+          <div class="code-toolbar" style="margin-top:14px;">
+            <strong>预期 JSON 返回（严格匹配 <code>workflow.py route</code>）</strong>
+            <span class="badge">只读 · 无副作用</span>
+          </div>
+          <div class="code-wrap">
+            <pre class="code-block" id="routeJsonOutput"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== Tab 3: 26 个工程模块与检查点恢复 ==================== -->
+    <section id="panel-modules" class="panel" role="tabpanel" aria-labelledby="tab-modules">
+      <!-- 26 模块检索器 -->
+      <div class="card">
+        <div class="section-head">
+          <div>
+            <h2>26 个内置工程模块检索器</h2>
+            <p>来自随包内置的 Agent Skills 0.6.18（<code>references/methods.md</code> 索引）。只打开本轮需要的模块，验收、权限与返修仍按 BJM 执行。</p>
+          </div>
+          <span class="badge badge-accent" id="moduleCountBadge">显示 26 / 26 个模块</span>
+        </div>
+
+        <div class="form-grid" style="margin-bottom:14px;">
+          <div class="field" style="grid-column: 1 / -1;">
+            <label for="moduleSearchInput">按模块名、用途或适用场景检索</label>
+            <input type="search" id="moduleSearchInput" placeholder="输入关键词，例如：tdd、security、review、无障碍、迁移、性能、调试...">
+          </div>
+        </div>
+
+        <div class="chip-row" id="moduleCategoryChips" role="group" aria-label="按分类筛选工程模块"></div>
+        <div class="module-grid" id="moduleGrid"></div>
+
+        <div class="callout" style="margin-top:16px;">
+          <strong>单模块自包含说明：</strong>26 个模块均位于 <code>vendor/agent-skills-0.6.18/skills/</code>；其中用到共享资料的 12 个模块已在各自 <code>references/shared/</code> 下附带逐字节一致的副本（共 16 份），单独取用单个模块也能完整打开。调用模块内脚本前须按目标环境授权与依赖核对。
+        </div>
+      </div>
+
+      <!-- 检查点版本漂移交互演示 -->
+      <div class="card section">
+        <div class="section-head">
+          <div>
+            <h2>检查点版本漂移与 Manager 裁决演示</h2>
+            <p>严格复现 <code>examples/checkpoint.json</code> 与 <code>scripts/workflow.py evaluate</code>：演示材料换版时为何触发 <code>RECHECK</code>，以及为何未受影响的格式检查仍可沿用。</p>
+          </div>
+          <span class="badge badge-ok">1:1 复现 workflow.py evaluate</span>
+        </div>
+
+        <div style="margin-bottom:14px;">
+          <div style="font-size:13px; font-weight:700; color:var(--ink-strong); margin-bottom:8px;">快速切换典型场景</div>
+          <div class="chip-row" id="cpPresetRow" role="group" aria-label="检查点预设场景"></div>
+        </div>
+
+        <div class="form-grid" style="margin-bottom:16px;">
+          <div class="field">
+            <label for="cpSourceVersion">当前来源版本（<code>versions.source</code>）</label>
+            <select id="cpSourceVersion">
+              <option value="source-v2" selected>source-v2（来源已换版 · 示例默认，与旧证据不一致）</option>
+              <option value="source-v1">source-v1（与保真审查证据绑定版本一致）</option>
+            </select>
+            <div class="field-hint">旧保真审查证据绑定的是 <code>source-v1</code>；切换到 <code>source-v2</code> 会令 <code>content-preserved</code> 变为 <code>STALE</code>。</div>
+          </div>
+          <div class="field">
+            <label for="cpArtifactVersion">当前成果版本（<code>versions.artifact</code>）</label>
+            <select id="cpArtifactVersion">
+              <option value="format-v1" selected>format-v1（与两项证据的成果版本一致）</option>
+              <option value="format-v2">format-v2（成果已重排 · 两项证据同时失效）</option>
+            </select>
+            <div class="field-hint">两项检查都依赖 <code>artifact</code>，若成果换版，两项均需重查。</div>
+          </div>
+          <div class="field">
+            <label for="cpFidelityResult">保真审查记录（<code>content-preserved</code> · review）</label>
+            <select id="cpFidelityResult">
+              <option value="PASS" selected>PASS（记录通过）</option>
+              <option value="FAIL">FAIL（发现内容偏差或遗漏）</option>
+              <option value="UNTESTED">缺少有效证据（UNTESTED）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="cpFormatResult">格式检查记录（<code>format-matches-request</code> · mechanical）</label>
+            <select id="cpFormatResult">
+              <option value="PASS" selected>PASS（格式核对通过）</option>
+              <option value="FAIL">FAIL（格式不符要求）</option>
+              <option value="UNTESTED">缺少有效证据（UNTESTED）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="cpRevisionCount">已用返修次数（<code>revision_count</code> / <code>max_revisions: 3</code>）</label>
+            <select id="cpRevisionCount">
+              <option value="0">0 / 3（初稿）</option>
+              <option value="1" selected>1 / 3（已返修 1 次 · 示例默认）</option>
+              <option value="2">2 / 3（已返修 2 次）</option>
+              <option value="3">3 / 3（已达返修上限）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="cpEvidenceIsolation">审查上下文隔离设置（<code>context_isolation</code>）</label>
+            <select id="cpEvidenceIsolation">
+              <option value="shared" selected>证据记录为 shared（同会话自查 · 示例默认）</option>
+              <option value="isolated">证据记录为 isolated（独立隔离会话审查）</option>
+            </select>
+            <label class="checkbox-row" style="margin-top:8px;">
+              <input type="checkbox" id="cpRequiresIsolation">
+              强制要求独立隔离审查（<code>requires_isolation: true</code>）
+            </label>
+          </div>
+        </div>
+
+        <div id="cpDecisionBanner" class="decision-banner" aria-live="polite"></div>
+        <div class="grid-2" id="cpEvidenceCards" style="margin-top:14px;"></div>
+
+        <div class="grid-2" style="margin-top:16px;">
+          <div>
+            <div class="code-toolbar">
+              <strong>当前检查点 JSON（输入给 <code>workflow.py evaluate</code>）</strong>
+              <button type="button" class="btn btn-sm" id="copyCpInputBtn">复制检查点 JSON</button>
+            </div>
+            <div class="code-wrap">
+              <pre class="code-block" id="cpInputJson"></pre>
+            </div>
+          </div>
+          <div>
+            <div class="code-toolbar">
+              <strong><code>scripts/workflow.py evaluate</code> 精确输出</strong>
+              <span class="badge">实时计算</span>
+            </div>
+            <div class="code-wrap">
+              <pre class="code-block" id="cpEvalJson"></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== Tab 4: 验证边界与下载 ==================== -->
+    <section id="panel-verify" class="panel" role="tabpanel" aria-labelledby="tab-verify">
+      <!-- 诚实验证矩阵 -->
+      <div class="card">
+        <div class="section-head">
+          <div>
+            <h2>v1.12.1 诚实验证矩阵与能力边界</h2>
+            <p>严格依据 <code>README.md</code>、<code>CHANGELOG.md</code> 与 <code>docs/releases/v1.12.1.md</code> 披露已测与未测项，不夸大覆盖范围。</p>
+          </div>
+          <span class="badge badge-accent">发布版本 v1.12.1</span>
+        </div>
+
+        <div class="grid-2" style="margin-bottom:16px;">
+          <div class="callout callout-ok">
+            <strong>已实际验证的内容（Linux · Python 3.11 / 3.12 / 3.13）</strong>
+            <ul class="detail-list" style="margin-top:8px;">
+              <li><strong>主套件测试 53 项全过</strong>：BJM 工作流核验 36 项 + 匿名对照材料 12 项 + 收票脚本 5 项（<code>tests/</code>）。</li>
+              <li><strong>图执行器测试 41 项全过</strong>：覆盖并行调度、单支失败重试、审批令牌与内容指纹退回、<code>events --after/--limit</code> 分页及空库保护（<code>graph-runtime/tests/</code>）。</li>
+              <li><strong>跨版本数据库兼容</strong>：v1.10.1 / v1.9.1 / v1.8.1 / v1.4 与 v1.12.1 双向续跑与令牌校验核对通过。</li>
+              <li><strong>Claude Code 接入</strong>：通过本地模拟程序（mock）覆盖并发上限、预检与审批顺序测试。</li>
+              <li><strong>打包与模块结构</strong>：核对 <code>git archive</code> 发布包（309 个文件）、26 个 Agent Skills 0.6.18 模块链接与可执行权限位。</li>
+            </ul>
+          </div>
+          <div class="callout callout-warn">
+            <strong>尚未验证的内容与明确边界</strong>
+            <ul class="detail-list" style="margin-top:8px;">
+              <li><strong>真实模型调用未验证</strong>：尚未在真实 LLM 或真实 <code>claude</code> CLI 上执行端到端审稿验证。</li>
+              <li><strong>非 Linux 平台未实测</strong>：Windows、macOS 以及 Python 3.9 / 3.10 未在 v1.12.1 实测（图执行器要求 Python 3.10+）。</li>
+              <li><strong>前后交付质量差异未验证</strong>：采用 BJM 前后对实际写作或工程产出的质量提升尚未做实证对照，需以具体项目的对照试验为准。</li>
+              <li><strong>独立性与脚本边界</strong>：v1.12.1 测试与合并复核均由同一模型（Claude）的新实例完成，非第三方独立评审；<code>vendor/</code> 下附带脚本一律未运行。</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>验证维度</th>
+                <th>状态</th>
+                <th>具体范围与依据</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>工作流、盲评与收票测试（<code>tests/</code>）</td>
+                <td><span class="badge badge-ok">53 项通过</span></td>
+                <td>BJM 36 项 + 匿名对照材料 12 项 + 收票 5 项；Linux Python 3.11 / 3.12 / 3.13</td>
+              </tr>
+              <tr>
+                <td>图执行器回归测试（<code>graph-runtime/tests/</code>）</td>
+                <td><span class="badge badge-ok">41 项通过</span></td>
+                <td>含失败恢复、内容指纹防重复批准、分页读取、空库只读保护；Linux Python 3.11 / 3.12 / 3.13</td>
+              </tr>
+              <tr>
+                <td>Claude Code 并行审稿接入</td>
+                <td><span class="badge badge-warn">仅 mock 验证</span></td>
+                <td>使用模拟程序测试参数、预检与审批联动；未用真实 <code>claude</code> 程序实测</td>
+              </tr>
+              <tr>
+                <td>真实模型调用与前后质量对比</td>
+                <td><span class="badge badge-neutral">尚未验证</span></td>
+                <td>BJM 协议本身不保证模型必然守约；实际提质效果须按 §11.8 在具体项目做对照验证</td>
+              </tr>
+              <tr>
+                <td>Windows / macOS 运行环境</td>
+                <td><span class="badge badge-neutral">尚未验证</span></td>
+                <td>核心脚本仅用 Python 标准库，但 v1.12.1 发布核验仅在 Linux 上运行</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 快速上手命令 -->
+      <div class="card section">
+        <div class="section-head">
+          <div>
+            <h2>三档快速上手命令</h2>
+            <p>按你的实际需求选最轻的一档：单文件提示词零安装、本地核验脚本零三方依赖、图执行器支持断点续跑。</p>
+          </div>
+        </div>
+
+        <div class="grid-3">
+          <div class="detail-subcard">
+            <div class="code-toolbar">
+              <strong>1. 单文件提示词（无需 Python）</strong>
+              <button type="button" class="btn btn-sm" id="copyQuickPromptBtn">复制</button>
+            </div>
+            <p style="margin:0 0 8px; font-size:12.8px; color:var(--muted);">把 <code>SKILL.md</code> 与材料一起交给 AI，直接说明交付物与保留范围：</p>
+            <div class="code-wrap">
+              <pre class="code-block code-block-wrap" id="quickPromptCode">用 BJM 核对附件里的原稿和排版稿，检查标题顺序、表格数值和脚注是否一致。
+交一张差异表，标明两边的位置，保留两份原文件。</pre>
+            </div>
+          </div>
+
+          <div class="detail-subcard">
+            <div class="code-toolbar">
+              <strong>2. 只读核验脚本（Python 标准库）</strong>
+              <button type="button" class="btn btn-sm" id="copyQuickWorkflowBtn">复制</button>
+            </div>
+            <p style="margin:0 0 8px; font-size:12.8px; color:var(--muted);">在包根目录运行路由与检查点评估（第二条会因 <code>source-v2</code> 返回 <code>RECHECK</code>）：</p>
+            <div class="code-wrap">
+              <pre class="code-block" id="quickWorkflowCode">python scripts/workflow.py route --intent format --domain documents
+python scripts/workflow.py evaluate examples/checkpoint.json</pre>
+            </div>
+          </div>
+
+          <div class="detail-subcard">
+            <div class="code-toolbar">
+              <strong>3. 图执行器演示与测试（Python 3.10+）</strong>
+              <button type="button" class="btn btn-sm" id="copyQuickGraphBtn">复制</button>
+            </div>
+            <p style="margin:0 0 8px; font-size:12.8px; color:var(--muted);">复现两章模拟联审、单支失败补跑及稿件变更后旧审批失效，并运行全套单元测试：</p>
+            <div class="code-wrap">
+              <pre class="code-block" id="quickGraphCode">python3 -B graph-runtime/demo.py
+python3 -B -m unittest discover -s tests -v
+python3 -B -m unittest discover -s graph-runtime/tests -v</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 下载与入口文档 -->
+      <div class="card section">
+        <div class="section-head">
+          <div>
+            <h2>下载与核心文档入口</h2>
+            <p>所有文档与完整发布包均可从 GitHub 仓库获取；MIT 开源许可，可自由随项目携带。</p>
+          </div>
+          <a class="btn btn-primary" href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/releases/download/v1.12.1/bjm-portable-v1.12.1.zip" target="_blank" rel="noopener">下载 bjm-portable-v1.12.1.zip</a>
+        </div>
+
+        <div class="grid-3">
+          <a class="entry-link-card" href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/releases/download/v1.12.1/bjm-portable-v1.12.1.zip" target="_blank" rel="noopener">
+            <span class="badge badge-accent" style="align-self:flex-start;">Release ZIP</span>
+            <span class="entry-link-title">完整发布包 v1.12.1</span>
+            <span class="entry-link-desc">包含协议、核验脚本、图执行器、26 个 Agent Skills 0.6.18 模块与离线展示台。</span>
+          </a>
+          <a class="entry-link-card" href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/blob/main/SKILL.md" target="_blank" rel="noopener">
+            <span class="badge" style="align-self:flex-start;">单文件入口</span>
+            <span class="entry-link-title">SKILL.md</span>
+            <span class="entry-link-desc">9 种任务意图、7 类领域、三角色交付规则与断点恢复总入口，可直接当提示词。</span>
+          </a>
+          <a class="entry-link-card" href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/blob/main/references/bjm-v3.2.md" target="_blank" rel="noopener">
+            <span class="badge" style="align-self:flex-start;">完整协议</span>
+            <span class="entry-link-title">references/bjm-v3.2.md</span>
+            <span class="entry-link-desc">BJM v3.2 全文：§0.3 状态表、§5 交接与路由、§7 失败六分法、§9.7 恢复与 §11 宪法。</span>
+          </a>
+          <a class="entry-link-card" href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/blob/main/graph-runtime/README.md" target="_blank" rel="noopener">
+            <span class="badge" style="align-self:flex-start;">图执行器 v0.1.9</span>
+            <span class="entry-link-title">graph-runtime/README.md</span>
+            <span class="entry-link-desc">SQLite 并行调度、失败重试、内容指纹审批、事件分页与 Claude Code 审查接入说明。</span>
+          </a>
+          <a class="entry-link-card" href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/blob/main/THIRD-PARTY-NOTICES.md" target="_blank" rel="noopener">
+            <span class="badge" style="align-self:flex-start;">许可与溯源</span>
+            <span class="entry-link-title">THIRD-PARTY-NOTICES.md</span>
+            <span class="entry-link-desc">Agent Skills 0.6.18（MIT）及达尔文、Temporal、ADK 等公开参考来源边界说明。</span>
+          </a>
+          <a class="entry-link-card" href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/blob/main/CHANGELOG.md" target="_blank" rel="noopener">
+            <span class="badge" style="align-self:flex-start;">版本与复核记录</span>
+            <span class="entry-link-title">CHANGELOG.md</span>
+            <span class="entry-link-desc">逐版改动、三方合并过程、兼容测试明细与未验证项完整存档。</span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <nav class="suite-strip" aria-label="同系列公开项目展示台">
+    <div class="suite-strip-inner">
+      <span class="suite-strip-label">同系列公开项目展示台</span>
+      <div class="suite-links">
+        <a class="suite-link" href="https://rumpelpalmour757-lgtm.github.io/cross-platform-privacy-environment-kit/" target="_blank" rel="noopener"><span class="suite-dot" style="background:#1D5F8A"></span>跨平台网络隐私工具包</a>
+        <a class="suite-link current" aria-current="page" href="https://rumpelpalmour757-lgtm.github.io/bjm-portable/"><span class="suite-dot" style="background:#5CC4AE"></span>BJM 通用迁移包</a>
+        <a class="suite-link" href="https://rumpelpalmour757-lgtm.github.io/novel-workshop/" target="_blank" rel="noopener"><span class="suite-dot" style="background:#B85028"></span>小说写作工坊</a>
+        <a class="suite-link" href="https://rumpelpalmour757-lgtm.github.io/rule-conflict-constitution/" target="_blank" rel="noopener"><span class="suite-dot" style="background:#584594"></span>AI 协作宪法</a>
+      </div>
+    </div>
+  </nav>
+
+  <footer class="footer">
+    <div>
+      <strong>BJM 通用迁移包 v1.12.1</strong> · BJM v3.2 · MIT License · Copyright (c) 2026 Celeste
+    </div>
+    <div style="display:flex; gap:14px; flex-wrap:wrap;">
+      <a href="https://github.com/rumpelpalmour757-lgtm/bjm-portable" target="_blank" rel="noopener">GitHub 首页</a>
+      <a href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/blob/main/CHANGELOG.md" target="_blank" rel="noopener">版本记录</a>
+      <a href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/blob/main/THIRD-PARTY-NOTICES.md" target="_blank" rel="noopener">第三方声明</a>
+      <a href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/blob/main/LICENSE" target="_blank" rel="noopener">MIT 许可</a>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

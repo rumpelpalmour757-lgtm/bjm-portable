@@ -11,30 +11,32 @@
 <p align="center">
   <a href="#这是什么"><b>这是什么</b></a>
   &nbsp;·&nbsp;
-  <a href="#能给人带来什么"><b>能带来什么</b></a>
-  &nbsp;·&nbsp;
-  <a href="#它属于哪一类工程"><b>属于哪类工程</b></a>
+  <a href="#交互展示台"><b>交互展示台</b></a>
   &nbsp;·&nbsp;
   <a href="#开始一个任务"><b>开始一个任务</b></a>
   &nbsp;·&nbsp;
-  <a href="#获取和许可"><b>下载</b></a>
+  <a href="#按任务找入口"><b>按任务找入口</b></a>
+  &nbsp;·&nbsp;
+  <a href="#可选的本地核验"><b>本地核验</b></a>
   &nbsp;·&nbsp;
   <a href="references/bjm-v3.2.md"><b>完整协议</b></a>
+  &nbsp;·&nbsp;
+  <a href="#相关项目与许可"><b>相关项目</b></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/rumpelpalmour757-lgtm/bjm-portable?style=flat-square&color=23766A&logo=github&logoColor=white&label=Stars"></a>
-  <a href="CHANGELOG.md"><img alt="版本 v1.12.1" src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v1.12.1-1F2A44?style=flat-square"></a>
-  <a href="references/bjm-v3.2.md"><img alt="协议 BJM v3.2" src="https://img.shields.io/badge/%E5%8D%8F%E8%AE%AE-BJM%20v3.2-1F2A44?style=flat-square"></a>
-  <a href="references/methods.md"><img alt="工程模块 26 个" src="https://img.shields.io/badge/%E5%B7%A5%E7%A8%8B%E6%A8%A1%E5%9D%97-26%20%E4%B8%AA-1F2A44?style=flat-square"></a>
-  <a href="#可选的本地核验"><img alt="测试 BJM 36 项、匿名对照材料 12 项、收票 5 项、图执行器 41 项" src="https://img.shields.io/badge/%E6%B5%8B%E8%AF%95-36%20%2B%2012%20%2B%205%20%2B%2041%20%E9%A1%B9-1F2A44?style=flat-square"></a>
-  <a href="graph-runtime/README.md"><img alt="图执行器需要 Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-1F2A44?style=flat-square"></a>
-  <a href="LICENSE"><img alt="许可 MIT" src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF-MIT-1F2A44?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="版本 v1.12.1" src="docs/images/home/badge-version.svg" width="93" height="26"></a>
+  <a href="references/bjm-v3.2.md"><img alt="协议 BJM v3.2" src="docs/images/home/badge-protocol.svg" width="111" height="26"></a>
+  <a href="references/methods.md"><img alt="工程模块 26 个" src="docs/images/home/badge-modules.svg" width="113" height="26"></a>
+  <a href="#可选的本地核验"><img alt="测试 BJM 36 项、匿名对照材料 12 项、收票 5 项、图执行器 41 项" src="docs/images/home/badge-tests.svg" width="115" height="26"></a>
+  <a href="graph-runtime/README.md"><img alt="图执行器需要 Python 3.10+" src="docs/images/home/badge-python.svg" width="106" height="26"></a>
+  <a href="LICENSE"><img alt="许可 MIT" src="docs/images/home/badge-license.svg" width="79" height="26"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/releases/download/v1.12.1/bjm-portable-v1.12.1.zip"><img alt="下载完整包（v1.12.1）" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%E5%AE%8C%E6%95%B4%E5%8C%85-23766A?style=for-the-badge"></a>
-  <a href="SKILL.md"><img alt="从入口文件 SKILL.md 开始" src="https://img.shields.io/badge/%E4%BB%8E%E5%85%A5%E5%8F%A3%E6%96%87%E4%BB%B6%E5%BC%80%E5%A7%8B-1F2A44?style=for-the-badge"></a>
+  <a href="https://rumpelpalmour757-lgtm.github.io/bjm-portable/"><img alt="打开交互展示台（GitHub Pages）" src="docs/images/home/cta-showcase.svg" width="151" height="38"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/releases/download/v1.12.1/bjm-portable-v1.12.1.zip"><img alt="下载完整包（v1.12.1）" src="docs/images/home/cta-download.svg" width="169" height="38"></a>
+  <a href="SKILL.md"><img alt="从入口文件 SKILL.md 开始" src="docs/images/home/cta-skill.svg" width="167" height="38"></a>
 </p>
 
 ![BJM 的主流程：明确交付和依据，Builder 产出，Judge 用原始要求、实际证据和当前成果核对，Manager 放行、重查、返修（初稿后默认最多三次）或停下，用户决定采不采纳；复杂任务保存检查点，断了能接着做](docs/images/bjm-loop.svg)
@@ -42,6 +44,14 @@
 ## 这是什么
 
 BJM 是一套能随项目迁移的 AI 智能体工作流。你提供任务和材料，AI 按原始要求核对结果。排版文档时可以逐项核对内容，做研究时可以记录哪些结论还缺证据。
+
+## 交互展示台
+
+无需安装 Python，可直接打开 [线上交互展示台（GitHub Pages）](https://rumpelpalmour757-lgtm.github.io/bjm-portable/)，或在下载完整包后离线双击 [docs/index.html](docs/index.html)（零外部依赖、支持明暗双主题）：
+
+- **主循环拆解**：点击 01–05 步查看交付依据、Builder、Judge、Manager 四态裁决与用户采纳边界。
+- **九种意图路由器**：按 9 种任务意图与 7 类领域实时生成起手提示词与 `scripts/workflow.py route` 命令，支持一键复制。
+- **26 个工程模块与检查点演示**：按分类检索随包工程模块，并交互演示材料换版触发 `RECHECK` 的判断过程。
 
 ## 开始一个任务
 
@@ -101,7 +111,8 @@ v1.12.1 的发布测试在 Linux 上用 Python 3.11、3.12、3.13 跑过，涵�
 
 各版本的完整 ZIP 和发布说明见 [Releases](https://github.com/rumpelpalmour757-lgtm/bjm-portable/releases)。
 
-- [小说写作工坊](https://github.com/rumpelpalmour757-lgtm/novel-workshop)用于中文小说的开书、续写、改稿和审稿。工坊把早期 BJM 的起草、审查与有限修订改编成了小说工作流，可独立使用。
-- [AI 协作宪法](https://github.com/rumpelpalmour757-lgtm/rule-conflict-constitution)提供独立的规则冲突裁决方法和登记模板。BJM 内部的授权和冲突按本包协议 §11 处理。
+- [小说写作工坊](https://github.com/rumpelpalmour757-lgtm/novel-workshop)（[展示台](https://rumpelpalmour757-lgtm.github.io/novel-workshop/)）用于中文小说的开书、续写、改稿和审稿。工坊把早期 BJM 的起草、审查与有限修订改编成了小说工作流，可独立使用。
+- [AI 协作宪法](https://github.com/rumpelpalmour757-lgtm/rule-conflict-constitution)（[展示台](https://rumpelpalmour757-lgtm.github.io/rule-conflict-constitution/)）提供独立的规则冲突裁决方法和登记模板。BJM 内部的授权和冲突按本包协议 §11 处理。
+- [跨平台网络隐私与本机环境工具包](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit)（[展示台](https://rumpelpalmour757-lgtm.github.io/cross-platform-privacy-environment-kit/)）提供只读环境体检、跨端路由规则生成、Windows 防泄漏护盾与离线交互工作台。
 
 作者为 Celeste，历次由 Claude 协助整理与合并的改动见[版本记录](CHANGELOG.md)。本项目使用 [MIT 许可](LICENSE)。随包提供的工程模块来自 Addy Osmani 的 Agent Skills，使用其自身的 MIT 许可。[第三方来源与许可](THIRD-PARTY-NOTICES.md)

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="115" height="26" viewBox="0 0 115 26" role="img" aria-label="测试 53 项工作流测试与 41 项图执行器测试">
+  <defs>
+    <clipPath id="r"><rect width="115" height="26" rx="6"/></clipPath>
+  </defs>
+  <g clip-path="url(#r)">
+    <rect width="41" height="26" fill="#475569"/>
+    <rect x="41" width="74" height="26" fill="#1F2A44"/>
+  </g>
+  <rect x="0.5" y="0.5" width="114" height="25" rx="5.5" fill="none" stroke="#64748B" stroke-opacity="0.35"/>
+  <g fill="#FFFFFF" text-anchor="middle" font-family="system-ui, -apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5">
+    <text x="20.5" y="17.2" font-weight="500">测试</text>
+    <text x="78.0" y="17.2" font-weight="700">53 + 41 项</text>
+  </g>
+</svg>

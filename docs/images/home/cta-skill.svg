@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="167" height="38" viewBox="0 0 167 38" role="img" aria-label="从入口文件 SKILL.md 开始">
+  <rect x="0.75" y="0.75" width="165.5" height="36.5" rx="8" fill="#2D3B55" stroke="#516487" stroke-width="1.2"/>
+  <g transform="translate(15.8, 11.2)" color="#FFFFFF">
+    <path d="M5 3.4l7.2 4.6L5 12.6Z" fill="currentColor"/>
+  </g>
+  <text x="38.8" y="23.6" fill="#FFFFFF" font-family="system-ui, -apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="13.5" font-weight="600">从 SKILL.md 开始</text>
+</svg>
