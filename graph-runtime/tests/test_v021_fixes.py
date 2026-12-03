@@ -501,6 +501,10 @@ class InterruptTests(WorkspaceCase):
                         if running == 2:
                             break
                         time.sleep(0.05)
+                    # RUNNING is committed just before the handler is handed to the pool. Let both
+                    # 6-second handlers get going, so the signal lands while they run and not in that
+                    # dispatch window (which has its own test and settles a retry-safe node as PENDING).
+                    time.sleep(1)
                     process.send_signal(number)
                     _, stderr = process.communicate(timeout=30)
                 finally:
