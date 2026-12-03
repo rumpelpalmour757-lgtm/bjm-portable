@@ -4,7 +4,7 @@
 
 ## 快速运行
 
-本模块单独解压时，从模块根目录运行。它随 BJM 迁移包分发时，下面的逐条命令从 `bjm-portable/graph-runtime/` 目录运行（Linux/macOS 可用 `python3`，Windows 可用 `python`）。需要 Python 3.10 或更新版本。`v0.2.1`（随 BJM v1.13.1）改动后在 Linux 本地（Python 3.13）跑过 `tests/` 的 85 项，全过、0 跳过，`demo.py` 跑通；写这段时这一版还没有 GitHub Actions 结果，Windows 上未验证，macOS 未验证。上一版 `v0.2.0` 的 GitHub Actions 记录（Ubuntu Python 3.10 / 3.12 / 3.13 与 Windows Server 2025 Python 3.12）四个作业均成功；v1.13.1 读过 run `47089735298` 的作业日志：Ubuntu 三个作业各 56 项全过，Windows 跑 56 项、通过 43 项、跳过 13 项 POSIX shell 剧本。v1.13.0 的说明里还写过“Windows 11 本地（Python 3.12.10）”的结果，仓库和 CI 里没有可核对的记录，是那一版自己报的，未复核。SQLite 数据库表结构保持 `PRAGMA user_version = 1` 不变，继续兼容 v0.1.9 及更早建出的运行库。
+本模块单独解压时，从模块根目录运行。它随 BJM 迁移包分发时，下面的逐条命令从 `bjm-portable/graph-runtime/` 目录运行（Linux/macOS 可用 `python3`，Windows 可用 `python`）。需要 Python 3.10 或更新版本。`v0.2.1`（随 BJM v1.13.1）改动后在 Linux 本地（Python 3.13）跑过 `tests/` 的 85 项，全过、0 跳过，`demo.py` 跑通；提交 `960eeed` 在 GitHub Actions（run `47111987846`）上四个作业均成功：Ubuntu（Python 3.10 / 3.12 / 3.13）各 85 项全过；Windows Server 2025（Python 3.12）跑 85 项、跳过 14 项，其余通过。Windows 上跳过的 14 项所覆盖的行为未验证，macOS 未验证。上一版 `v0.2.0` 的 GitHub Actions 记录（Ubuntu Python 3.10 / 3.12 / 3.13 与 Windows Server 2025 Python 3.12）四个作业均成功；v1.13.1 读过 run `47089735298` 的作业日志：Ubuntu 三个作业各 56 项全过，Windows 跑 56 项、通过 43 项、跳过 13 项 POSIX shell 剧本。v1.13.0 的说明里还写过“Windows 11 本地（Python 3.12.10）”的结果，仓库和 CI 里没有可核对的记录，是那一版自己报的，未复核。SQLite 数据库表结构保持 `PRAGMA user_version = 1` 不变，继续兼容 v0.1.9 及更早建出的运行库。
 
 ```bash
 python3 demo.py
