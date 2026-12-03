@@ -2,63 +2,60 @@
 
 import hashlib
 import json
+import math
 import re
-import subprocess
+import sys
 from tempfile import TemporaryDirectory
-import unicodedata
 
 from engine import InputRejected
+from reviewers import (
+    DEFAULT_TIMEOUT_SECONDS,
+    FINDING_FIELDS,
+    ROLE,
+    SCHEMA,
+    ReviewLaunchError,
+    ReviewProcessError,
+    ReviewReportError,
+    grounded as _grounded,
+    normalize_executable,
+    register_reviewer,
+    run_subprocess_cancellable,
+    validate_timeout,
+)
 
 
 OPERATION = "claude-review"
-ROLE = "bjm-reviewer"
-MODEL = re.compile(r"(?:haiku|sonnet|opus|fable|claude-[a-z0-9][a-z0-9.-]*)")
-FINDING_FIELDS = ("quote", "issue", "suggestion")
-SCHEMA = {
-    "type": "object",
-    "properties": {
-        "findings": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {field: {"type": "string"} for field in FINDING_FIELDS},
-                "required": FINDING_FIELDS,
-                "additionalProperties": False,
-            },
-        },
-    },
-    "required": ["findings"],
-    "additionalProperties": False,
-}
+MODEL = re.compile(r"(?:haiku|sonnet|opus|fable|claude-[a-z0-9][a-z0-9.-]*)(?:\[1m\])?")
 
 
-class ClaudeProcessError(RuntimeError):
+class ClaudeProcessError(ReviewProcessError):
     """The CLI did not confirm a successful run."""
 
 
-class ClaudeLaunchError(RuntimeError):
+class ClaudeLaunchError(ReviewLaunchError):
     """The installed CLI could not be started."""
 
 
-class ClaudeReportError(ValueError):
+class ClaudeReportError(ReviewReportError):
     """The CLI returned an invalid or ungrounded review report."""
 
 
 def node_problem(node):
     """Name a review-node declaration that no candidate text can fix, or return None."""
-    focus, model = node["inputs"].get("focus"), node["inputs"].get("model")
+    inputs = node["inputs"]
+    focus, model = inputs.get("focus"), inputs.get("model")
     if len(node["deps"]) != 1:
         return "needs exactly one candidate dependency"
     if not isinstance(focus, str) or not focus.strip():
         return "requires a nonempty focus"
     if not isinstance(model, str) or MODEL.fullmatch(model) is None:
         return "requires a Claude model alias or ID"
+    if "timeout_seconds" in inputs and inputs["timeout_seconds"] is not None:
+        try:
+            validate_timeout(inputs["timeout_seconds"], label="timeout_seconds")
+        except ValueError as error:
+            return f"requires {error}"
     return None
-
-
-def _grounded(quote, candidate):
-    """A quotation must occur in the candidate and hold at least one letter or digit."""
-    return quote in candidate and any(unicodedata.category(character)[0] in "LN" for character in quote)
 
 
 def _reported_models(result):
@@ -68,7 +65,20 @@ def _reported_models(result):
     return sorted(name for name in usage if isinstance(name, str) and name.strip())
 
 
-def _parse_report(stdout, candidate):
+def _extract_metrics(result):
+    """Extract optional cost_usd and duration_ms only when reported by the CLI envelope."""
+    metrics = {}
+    cost = result.get("total_cost_usd")
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool) and math.isfinite(float(cost)) and cost >= 0:
+        metrics["cost_usd"] = float(cost)
+    duration = result.get("duration_ms")
+    if (isinstance(duration, (int, float)) and not isinstance(duration, bool)
+            and math.isfinite(float(duration)) and duration >= 0):
+        metrics["duration_ms"] = duration
+    return metrics
+
+
+def _parse_report_with_metrics(stdout, candidate):
     try:
         result = json.loads(stdout)
     except (UnicodeError, ValueError, RecursionError) as error:
@@ -91,25 +101,33 @@ def _parse_report(stdout, candidate):
                 or any(not isinstance(finding[field], str) or not finding[field].strip() for field in FINDING_FIELDS)
                 or not _grounded(finding["quote"], candidate)):
             raise ClaudeReportError("every finding must contain an exact quotation, issue, and suggestion")
-    return session_id, findings, _reported_models(result)
+    return session_id, findings, _reported_models(result), _extract_metrics(result)
 
 
-def review(executable, node, dependencies):
+def _parse_report(stdout, candidate):
+    session_id, findings, models, _ = _parse_report_with_metrics(stdout, candidate)
+    return session_id, findings, models
+
+
+def review(executable, node, dependencies, *, cancel_event=None):
     problem = node_problem(node)
     if problem is not None:
         raise InputRejected(f"Claude review {problem}")
     dependency = next(iter(dependencies.values()))
     candidate = dependency.get("text") if isinstance(dependency, dict) else None
     focus, model = node["inputs"]["focus"], node["inputs"]["model"]
+    timeout = validate_timeout(node["inputs"].get("timeout_seconds"), default=DEFAULT_TIMEOUT_SECONDS)
     if not isinstance(candidate, str) or not candidate.strip():
         raise InputRejected("Claude review requires nonempty candidate text")
     try:
-        prompt = json.dumps({"focus": focus, "candidate": candidate}, ensure_ascii=False).encode("utf-8")
+        prompt_text = json.dumps({"focus": focus, "candidate": candidate}, ensure_ascii=False)
+        prompt = prompt_text.encode("utf-8")
     except UnicodeError as error:
         raise InputRejected("Claude review input must be valid UTF-8") from error
     if len(prompt) > 10_000_000:
         raise InputRejected("Claude review input exceeds the CLI stdin limit")
 
+    base_cmd = normalize_executable(executable, label="claude", launch_error_cls=ClaudeLaunchError)
     agents = {ROLE: {
         "description": "Review a BJM candidate against its specified focus.",
         "prompt": (
@@ -125,23 +143,32 @@ def review(executable, node, dependencies):
         "model": model,
     }}
     with TemporaryDirectory(prefix="bjm-claude-") as directory:
-        try:
-            completed = subprocess.run(
-                [str(executable), "-p", "--bare", "--agent", ROLE, "--agents", json.dumps(agents),
-                 "--tools", "", "--disallowedTools", "mcp__*", "--disable-slash-commands", "--permission-mode", "dontAsk",
-                 "--no-session-persistence", "--output-format", "json", "--json-schema", json.dumps(SCHEMA)],
-                # Claude Code's own error messages reach the operator's terminal; stdout stays the report.
-                cwd=directory, input=prompt, stdout=subprocess.PIPE, stderr=None, timeout=180,
-            )
-        except OSError as error:
-            raise ClaudeLaunchError("Claude Code could not be started") from error
-    if completed.returncode != 0:
+        stdout_b, stderr_text, returncode = run_subprocess_cancellable(
+            [*base_cmd, "-p", "--bare", "--agent", ROLE, "--agents", json.dumps(agents),
+             "--tools", "", "--disallowedTools", "mcp__*", "--disable-slash-commands", "--permission-mode", "dontAsk",
+             "--no-session-persistence", "--output-format", "json", "--json-schema", json.dumps(SCHEMA)],
+            input_text=prompt_text,
+            timeout=timeout,
+            cancel_event=cancel_event,
+            cwd=directory,
+            launch_error_cls=ClaudeLaunchError,
+        )
+        if stderr_text:
+            # Claude Code's own error messages reach the operator's terminal; stdout stays the report.
+            sys.stderr.write(stderr_text)
+            sys.stderr.flush()
+    if returncode != 0:
         raise ClaudeProcessError("Claude Code returned a failed exit status")
-    session_id, findings, models = _parse_report(completed.stdout, candidate)
-    return {
+    session_id, findings, models, metrics = _parse_report_with_metrics(stdout_b, candidate)
+    report = {
         "findings": findings,
         "session_id": session_id,
         "artifact_sha256": hashlib.sha256(candidate.encode("utf-8")).hexdigest(),
         "model_requested": model,
         "models_reported": models,
     }
+    report.update(metrics)
+    return report
+
+
+register_reviewer(OPERATION, node_problem, review, cli="claude")

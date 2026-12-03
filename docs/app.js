@@ -226,7 +226,7 @@
       baseChecks: ["artifact-ready", "delivery-target-confirmed"],
       deliverable: "目标明确、版本锁定且经过最终核验的发布操作与真实回执记录（目标地址、版本号、执行结果）。",
       boundary: "对外发送、提交、部署等有副作用动作必须持有针对当前版本的有效授权；无授权时仅交付待发成品，发布步骤保持 BLOCKED。",
-      sampleTask: "核对 v1.12.1 发布包清单与校验和，确认目标仓库和标签无误后再按授权清单准备发布回执。"
+      sampleTask: "核对 v1.13.0 发布包清单与校验和，确认目标仓库和标签无误后再按授权清单准备发布回执。"
     }
   ];
 
@@ -1207,7 +1207,7 @@
 
     grid.innerHTML = filtered
       .map((mod) => {
-        const url = REPO_BLOB_BASE + "vendor/agent-skills-0.6.18/skills/" + mod.slug + "/SKILL.md";
+        const url = REPO_BLOB_BASE + "vendor/agent-skills-0.6.19/skills/" + mod.slug + "/SKILL.md";
         const routeTag = mod.routedFor
           ? '<span class="badge badge-ok">自动路由：' + escapeHtml(mod.routedFor.join(" / ")) + "</span>"
           : '<span class="badge badge-neutral">按需查阅</span>';

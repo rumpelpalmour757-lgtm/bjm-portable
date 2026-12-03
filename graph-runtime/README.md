@@ -1,10 +1,10 @@
-# BJM 图工程原型 v0.1.9
+# BJM 图工程原型 v0.2.0
 
 用 BJM 的分工和验收思路跑一条可恢复的任务图。Python 标准库负责调度，SQLite 保存节点结果、审批状态和执行事件。每个数据库同一时间由一个本机进程调度，进程内可以并行跑分支。两章联审演示使用本地模拟调用，开箱即可复现分支失败和恢复。
 
 ## 快速运行
 
-本模块单独解压时，从模块根目录运行。它随 BJM 迁移包分发时，下面的逐条命令从 `bjm-portable/graph-runtime/` 目录运行。需要 Python 3.10 或更新版本。v0.1.9 这次在 Linux 上用 Python 3.11、3.12、3.13 验证过，Windows 和 macOS 没有实测。
+本模块单独解压时，从模块根目录运行。它随 BJM 迁移包分发时，下面的逐条命令从 `bjm-portable/graph-runtime/` 目录运行（Linux/macOS 可用 `python3`，Windows 可用 `python`）。需要 Python 3.10 或更新版本。`v0.2.0` 这次已在 **Windows 11（Python 3.12.10）** 实跑验证（55 项图执行器测试跑完，42 项通过，13 项按设计跳过原 POSIX shell 模拟剧本；`demo.py` 连续跑 5 次均通过），上一版 `v0.1.9` 曾在 Linux（Python 3.11、3.12、3.13）通过 41 项。`v0.2.0` 的新一轮 Linux CI（见根目录 `.github/workflows/tests.yml`）与 macOS 尚未实测，SQLite 数据库表结构保持 `PRAGMA user_version = 1` 不变，继续兼容 v0.1.9 及更早建出的运行库。
 
 ```bash
 python3 demo.py
@@ -26,7 +26,7 @@ python3 workflow.py --db "$bjm_demo_db" --run-id demo events
 
 `--fail-before review-b` 在第二章审查的模拟调用开始前制造失败。第一次 `run` 后以 `status` 的节点状态判断结果，命令正常退出只表示返回了运行信息。随后几个命令启动新的进程，使用同一个 SQLite 文件继续工作。
 
-数据库要先用 `init` 建好。`init` 以外的命令遇到不存在的文件，或者没有初始化过的文件（空文件，或者别的程序建的、`user_version` 为 0 的 SQLite 库），都报错退出，退出码 2，不改这个文件，也不留下锁文件 `<数据库文件名>.lock`；本仓库 v1.10.1 遇到空文件时，会先写进表结构、留下锁文件，再报错。`run` 在打开数据库以前就检查 `--workers` 和 `--claude-workers` 是不是正整数。在 Python 里直接用 `Engine(路径)` 仍和以前一样，遇到没初始化的库会建表；要和命令行一样只认已经初始化的库，写成 `Engine(路径, initialize=False)`。
+数据库要先用 `init` 建好。`init` 以外的命令遇到不存在的文件，或者没有初始化过的文件（空文件，或者别的程序建的、`user_version` 为 0 的 SQLite 库），都报错退出，退出码 2，不改这个文件，也不留下锁文件 `<数据库文件名>.lock`。`run` 在打开数据库以前就检查 `--workers`、`--claude-workers`、`--codex-workers` 是不是正整数，以及 `--max-cost-usd`、`--run-timeout` 是不是有限正数；`approve` / `reject` 也会在开库前检查可选的 `--by`、`--note`、`--reason` 是否非空。在 Python 里直接用 `Engine(路径)` 仍和以前一样，遇到没初始化的库会建表；要和命令行一样只认已经初始化的库，写成 `Engine(路径, initialize=False)`。命令行入口会在启动时重配 `stdout`/`stderr` 为 UTF-8，确保 Windows GBK 控制台下也能正确输出中文与符号 JSON。
 
 ## 验证审批绑定
 
@@ -52,13 +52,14 @@ python3 workflow.py --db "$bjm_demo_db" --run-id demo approve approve -- '<编�
 
 ## 退回当前版本
 
-审阅者看过稿件不同意时，可以退回，不批准。照上一节做到等待批准这一步以后，把上面第二条批准命令换成下面这条。命令里 `reject` 后面的 `approve` 是演示图里审批节点的 ID，不是第二个命令。
+审阅者看过稿件不同意时，可以退回，不批准；也可以使用可选审计参数记录审阅者身份与退回理由／批注（**注意所有 `--` 命名选项须放在 `--` 令牌分隔符之前**，以免以 `-` 开头的旧版令牌被命令行解析器误判）：
 
 ```bash
-python3 workflow.py --db "$bjm_demo_db" --run-id demo reject approve -- '<编辑后的令牌>'
+python3 workflow.py --db "$bjm_demo_db" --run-id demo reject --by Bob --reason "缺少引用核对" approve -- '<编辑后的令牌>'
+python3 workflow.py --db "$bjm_demo_db" --run-id demo approve --by Alice --note "复核通过" approve -- '<新的令牌>'
 ```
 
-退回以后，审批节点记为 `REJECTED`，`error` 是 `ApprovalRejected`，令牌立即作废。SQLite 里多一条 `APPROVAL_REJECTED` 事件，记下这一版的审批指纹、修订号和送审内容的摘要 `content_sha256`。依赖这个审批的步骤一直等着，其他分支照常运行。被退回的节点不接受 `approve`、`reject`、`retry` 和 `resolve`。
+不传 `--reason` 时，`reject` 后节点 `error` 仍严格保持 `ApprovalRejected`（`APPROVAL_REJECTED` 事件也与 `v0.1.9` 逐字节一致）；传入 `--reason` 时记为 `ApprovalRejected: <理由>`，并把 `reason`/`reviewer`（以及 `approve` 的 `reviewer`/`note`）写入事件 `details`。
 
 要重新送审，改的是审批节点上游的稿件：用 `edit` 改稿，再 `run`，从 `status` 取新令牌。不要改审批节点自己的 `inputs`，那样送审的还是原稿（见下面一段）。送审内容指审批节点自己的 `inputs` 加上各依赖节点的输出，逐字节比较。退回以后反复 `run`，或者用 `edit` 提交和原来完全相同的输入，什么都不变：节点照旧是 `REJECTED`，`error` 仍是 `ApprovalRejected`，也不写新事件。改了稿件以后又改回被退回的那一份，或者往上游加一个不影响输出的输入，`edit` 会把审批节点放回 `PENDING`，再 `run` 时送审内容和退回时相同，节点就回到 `REJECTED`，不发新令牌，事件里记一条 `REJECTION_KEPT`，`error` 写明是在哪个修订号退回的。
 
@@ -68,7 +69,7 @@ python3 workflow.py --db "$bjm_demo_db" --run-id demo reject approve -- '<编辑
 
 数据库经过不按内容对照的版本（v1.8.1、作者的 v1.8 和 v1.9）以后，那些版本可能对退回过的同一份内容发了令牌。回到这一版，用这样的令牌 `approve` 会被拒，报 `the same content was rejected at revision N`，库里什么也不写；`reject` 照常可以用。在那些版本里已经批准了的，这一版不会改回去。
 
-图执行器不记退回的理由，理由要另外记下来交给改稿的人。依赖被退回的审批、这次运行轮不到的 Claude Code 审查节点，不要求加 `--claude`，无关分支照常能跑；等审批通过、轮到审查节点时，才要 `run --claude`。不过每次 `run` 都先核对所有还没跑的审查节点的声明，轮不到的也查，声明不合格（例如 `edit` 把 `focus` 改成空的）就报错退出，见下面“使用 Claude Code 并行审稿”。
+依赖被退回的审批、这次运行轮不到的 Claude Code / Codex CLI 审查节点，不要求加 `--claude` / `--codex`，无关分支照常能跑；等审批通过、轮到对应审查节点时，才要求开启对应授权参数。不过每次 `run` 都会先核对所有排队审查节点的声明（含可选 `timeout_seconds` 是否在 `(0, 3600]` 范围内），声明不合格就在任何分支开跑以前报错退出。
 
 ## 分页读取执行记录
 
@@ -99,17 +100,19 @@ python3 -B -m unittest discover -s tests -v
 | 外部调用中途失联，无法判断是否送达 | 节点进入待核状态。等待提供方回执，取得已确认结果后用 `resolve` 写回。 |
 | 任务节点的输入被明确拒绝，能确认本次没有产生外部效果 | 节点记为 `REJECTED`，`error` 以 `InputRejected` 开头，冒号后写明原因（v1.8.1 以前的版本和作者的 v1.9 写的库里只有类名）。用 `edit` 修正这个节点自己的输入再继续，本轮无关分支沿用原结果。 |
 
-## 使用 Claude Code 并行审稿
+## 使用 Claude Code 与 Codex CLI 跨模型并行审稿
 
-在本机安装可信的 Claude Code CLI，建议使用 v2.1.286 或以上。适配器使用 `--bare`，真实调用需配置 Anthropic API 密钥或 Claude Code 支持的提供方凭据。平时用 Claude 订阅登录的用户也需另行配置上述凭据。以下从图执行器目录运行，`init` 登记示例图，带 `--claude` 的 `run` 才发送稿件给模型。
+除单一模型自检外，`v0.2.0` 原生支持在同张工作流图中混合编排 **Claude Code**（`operation: "claude-review"`，需加 `--claude`）与 **OpenAI Codex CLI**（`operation: "codex-review"`，需加 `--codex`），实现双引擎只读交叉审稿，示例见 `examples/cross_model_review.json`。也可通过 `reviewers.py` 的 `register_reviewer()` / `get_reviewer()` 注册自定义审查适配器。
+
+在本机安装可信的 Claude Code CLI（建议 v2.1.286 或以上；适配器使用 `--bare`，需配置 API 密钥或提供方凭据）和/或 OpenAI Codex CLI（使用 `--sandbox read-only --ephemeral --output-schema` 只读结构化返回）。出于安全原因，Windows 下的 `.bat` / `.cmd` 批处理封装一律拒绝直接启动，请安装原生可执行程序。以下从图执行器目录运行（Windows 上可将 `python3` 替换为 `python`）：
 
 ```bash
 bjm_review_dir="$(mktemp -d)"
 bjm_review_db="$bjm_review_dir/review.sqlite3"
 
-python3 workflow.py --db "$bjm_review_db" --run-id review init examples/claude_review.json
-python3 workflow.py --db "$bjm_review_db" --run-id review run --claude --workers 2
-python3 workflow.py --db "$bjm_review_db" --run-id review status
+python3 workflow.py --db "$bjm_review_db" --run-id cross init examples/cross_model_review.json
+python3 workflow.py --db "$bjm_review_db" --run-id cross run --claude --codex --workers 4 --claude-workers 1 --codex-workers 1 --max-cost-usd 1.50 --run-timeout 180
+python3 workflow.py --db "$bjm_review_db" --run-id cross status
 ```
 
 示例用两种模型审同一段虚构稿件，分别检查对白和人物感知。每个 `claude-review` 节点声明目标模型 `model`、审查要求 `focus` 和一个产出 `text` 的依赖。依赖不是恰好一个、`focus` 为空或 `model` 不是 Claude 的模型别名或 ID 时，`init` 拒绝登记这张图；已登记的运行在 `run` 时也先查一遍，这次轮不到的审查节点也查，不合格就在任何分支开跑以前报错退出。`focus` 和 `model` 可以用 `edit` 改，依赖数不对只能改图以后新建运行。适配器通过 `--agent` 在独立的非交互会话中启用内置的 `bjm-reviewer` 角色，并关闭工具。模型从请求取得该稿件和审查要求。Claude Code 自己的报错直接显示在运行 `workflow.py` 的终端上，不写进数据库。
@@ -118,9 +121,12 @@ python3 workflow.py --db "$bjm_review_db" --run-id review status
 
 示例通过 `retry_safe: true` 允许手动补跑。一支显示为 `FAILED` 时，确认可以再次计费后执行 `retry <节点>`，再用 `run --claude` 继续。已完成且输入相同的另一支会沿用原报告。示例同时设置 `retry_on_interrupt: false`：调度进程在调用期间退出（例如按了 Ctrl-C 或进程被杀）后，再次运行时这一支不会自动重发，而是进入 `UNCERTAIN`，因为那次调用可能已经计费。适配器不保存会话，报告要等 Claude Code 正常结束才交回，所以那次调用的报告和会话 ID 都找不回来，也没有外部结果可以核对。这时 `edit` 会被拦住；确认可以再次计费后，执行 `retry <节点>`，再用 `run --claude` 继续，只补跑这一支。不要用 `resolve` 填一份自拟的报告。包内测试使用本地模拟 CLI，实际模型调用待验证。
 
-图里既有本地任务又有 Claude Code 审查时，可以加 `--claude-workers N` 限定同时在跑的审查节点数，例如 `run --claude --workers 4 --claude-workers 1`：同时最多跑 4 个任务节点，其中审查节点（`operation` 为 `claude-review`）最多 1 个。到了上限，其余审查节点留在 `PENDING`，尝试次数不加；不依赖它们的本地节点照常用剩下的槽位。一个审查结束，不论成功、失败、待核还是被拒，就空出一个名额。N 须是正整数，0 或负数报错退出，库里什么也不写。这个上限算在 `--workers` 里面，比 `--workers` 大时，实际并发仍不超过 `--workers`。不加 `--claude` 时这个选项不起作用：这次能轮到审查节点，照旧报错要求加 `--claude`；轮不到，就没有审查可限。上限不存进数据库，每次 `run` 要限都得再加，不加时审查和其他任务一起只按 `--workers` 算。用示例图、上限为 1 时，两个审查会一个跑完再跑另一个。调度进程被强行结束以后（例如 `kill -9`），它启动的 Claude Code 进程可能还在跑，这些进程不算进下一次 `run` 的上限；要守住上限，先确认上次的调用已经结束，再续跑。
+- **Codex CLI 只读沙箱与结构化校验（`reviewers.py`）**：`codex-review` 默认以 `codex exec --sandbox read-only --ephemeral --skip-git-repo-check --output-schema ... --output-last-message ...` 启动，可选 `model`、`reasoning_effort`（`low` / `medium` / `high` / `xhigh`）与 `timeout_seconds`；复用与 Claude 相同的反提示注入边界提示和引句落盘校验（`quote` 须原文命中且至少含一个字母/汉字/数字），输出含 `provider: "codex"`。
+- **Claude `[1m]` 后缀与花费提取**：`claude-review` 的 `model` 支持可选 `[1m]` 长上下文后缀（如 `sonnet[1m]`、`claude-opus-4-6[1m]`），当 CLI JSON 回传合法 `total_cost_usd` / `duration_ms` 时自动记入节点输出 `cost_usd` / `duration_ms`。
+- **预算上限与超时/信号子进程树护栏（`engine.py`）**：`--max-cost-usd USD` 会在每次派发新任务前累计库内已有及本轮产生的 `cost_usd`，达标即写入 `BUDGET_REACHED` 事件并停止派发新任务（跨续跑持续生效，直到人工提高预算或结束）；`--run-timeout SECONDS` 触发 `RUN_TIMEOUT`，按 `SIGINT`/`SIGTERM` 时写入 `RUN_INTERRUPTED`，并通过 POSIX 进程组 `killpg` / Windows `taskkill /PID ... /T /F` 彻底清理已派生的子进程与孙进程树，不遗留悬空 `RUNNING` 节点。
+- **单类操作并发上限**：除 `--claude-workers N` 外，`v0.2.0` 同步提供 `--codex-workers N` 限定并发 Codex 审查节点数，同样在开库前校验正整数且不持久化进数据库。
 
-[Claude Code 子代理](https://code.claude.com/docs/en/sub-agents) · [CLI 参数参考](https://code.claude.com/docs/en/cli-reference) · [非交互运行与 Bare 模式](https://code.claude.com/docs/en/headless)
+[Claude Code 子代理](https://code.claude.com/docs/en/sub-agents) · [CLI 参数参考](https://code.claude.com/docs/en/cli-reference) · [非交互运行与 Bare 模式](https://code.claude.com/docs/en/headless) · [OpenAI Codex CLI](https://developers.openai.com/codex/cli/)
 
 ## 接到实际任务时
 
@@ -140,3 +146,4 @@ python3 workflow.py --db "$bjm_review_db" --run-id review status
 - OpenAI 的 Trace Grading 提供了依据执行过程定位问题的思路。本原型记录可供核查的事件，事件评分可由接入方另行实现。 [Trace Grading](https://developers.openai.com/api/docs/guides/trace-grading)
 - OpenAI Agents SDK v0.25.0 的逐项批准与拒绝，以及 Temporal 的 OSCAR 示例，提供了将人工决定和待审版本一起持久保存的参考。 [OpenAI Agents SDK v0.25.0](https://github.com/openai/openai-agents-python/releases/tag/v0.25.0) · [Temporal OSCAR 示例](https://temporal.io/blog/building-a-reliable-ai-agent-with-oscar)
 - EMNLP 2026 年 10 月综述区分了复用的图模板、某一次运行实际走过的图和执行轨迹，适合作为后续比较流程版本的参考。 [From Static Templates to Dynamic Runtime Graphs](https://aclanthology.org/2026.findings-emnlp.1393/)
+- 2026-12 同期上游演进参考：OpenAI Agents SDK [v0.26.2](https://github.com/openai/openai-agents-python/releases/tag/v0.26.2)（2026-12-01，保留逐项拒绝与跨节点输入护栏）及 [v1.0.0-alpha.3](https://github.com/openai/openai-agents-python/releases/tag/v1.0.0-alpha.3)（2026-12-02，Codex harness 与跨 Worker 断点续跑）、LangGraph `1.2.25` / [CLI `0.4.45`](https://github.com/langchain-ai/langgraph/releases/tag/cli%3D%3D0.4.45)（2026-12-01），以及 Claude Code [v2.1.335](https://github.com/anthropics/claude-code/releases/tag/v2.1.335)（2026-12-03，`Interrupt` 钩子、独立 `REVIEW.md` 与 `PreSkillShellCommand`）。以上均为对照参考，未引入任何第三方运行时代码。

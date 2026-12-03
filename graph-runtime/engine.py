@@ -8,13 +8,67 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 import hashlib
 import hmac
+import inspect
 import json
+import math
 import os
 import secrets
 import sqlite3
+import threading
+import time
 
 
 SQLITE_MAX_INTEGER = (1 << 63) - 1
+
+
+def _positive_number(value, label):
+    if type(value) not in (int, float):
+        raise ValueError(f"{label} must be a positive number")
+    numeric = float(value)
+    if not math.isfinite(numeric) or numeric <= 0:
+        raise ValueError(f"{label} must be a positive number")
+    return numeric
+
+
+def _optional_label(value, field):
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field} must be a nonempty string")
+    return value.strip()
+
+
+def _node_cost_usd(raw_output):
+    data = _decode(raw_output)
+    if isinstance(data, dict):
+        cost = data.get("cost_usd")
+        if type(cost) in (int, float) and math.isfinite(float(cost)) and cost >= 0:
+            return float(cost)
+    return 0.0
+
+
+def _accepts_cancel_event(handler):
+    if handler is None:
+        return False
+    try:
+        sig = inspect.signature(handler)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+        if param.name == "cancel_event" and param.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        ):
+            return True
+    return False
+
+
+def _is_input_rejected(exc):
+    return isinstance(exc, InputRejected) or (
+        isinstance(exc, ValueError) and type(exc).__name__ == "InputRejected"
+    )
 
 
 SCHEMA = """
@@ -312,7 +366,33 @@ class Engine:
             self._event(db, run_id, node_id, "RECOVERED" if safe else "UNCERTAIN", attempt=row["attempt"])
         db.commit()
 
-    def run(self, run_id, handler, workers=2, *, preflight=None, worker_limits=None):
+    def _record_future_outcome(self, db, run_id, future, node_id, attempt, safe):
+        try:
+            output = _json(future.result())
+            output.encode("utf-8")
+        except Exception as exc:
+            state = "REJECTED" if _is_input_rejected(exc) else ("FAILED" if safe else "UNCERTAIN")
+            # Adapters write InputRejected messages themselves, so they are kept to say what to fix.
+            error = f"InputRejected: {exc}" if state == "REJECTED" else type(exc).__name__
+            self._update(db, run_id, node_id, status=state, error=error)
+            self._event(db, run_id, node_id, state, attempt=attempt, error=error)
+            return 0.0
+        self._update(db, run_id, node_id, status="SUCCEEDED", output=output)
+        self._event(db, run_id, node_id, "SUCCEEDED", attempt=attempt)
+        return _node_cost_usd(output)
+
+    def run(
+        self,
+        run_id,
+        handler,
+        workers=2,
+        *,
+        preflight=None,
+        worker_limits=None,
+        max_cost_usd=None,
+        timeout_seconds=None,
+        cancel_event=None,
+    ):
         """Dispatch tasks with an optional concurrency limit per inputs.operation."""
         if type(workers) is not int or workers < 1:
             raise ValueError("workers must be a positive integer")
@@ -322,6 +402,14 @@ class Engine:
                 for name, limit in limits.items()):
             raise ValueError("operation worker limits must be positive integers")
         limits = dict(limits)
+        if max_cost_usd is not None:
+            max_cost_usd = _positive_number(max_cost_usd, "max_cost_usd")
+        if timeout_seconds is not None:
+            timeout_seconds = _positive_number(timeout_seconds, "timeout_seconds")
+        effective_cancel = cancel_event if cancel_event is not None else threading.Event()
+        accepts_cancel = _accepts_cancel_event(handler)
+        deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
+
         with self._write() as db, ThreadPoolExecutor(max_workers=workers) as pool:
             version = self._run_info(db, run_id)["version"]
             nodes = self._nodes(db, run_id)
@@ -329,76 +417,140 @@ class Engine:
                 queued = self._queued(nodes)
                 preflight(queued, self._runnable(nodes, queued))
             self._recover(db, run_id, nodes)
+            cumulative_cost = sum(
+                _node_cost_usd(row["output"])
+                for row in self._nodes(db, run_id).values()
+                if row["status"] == "SUCCEEDED"
+            )
             futures = {}
             in_flight = dict.fromkeys(limits, 0)
-            while True:
-                nodes = self._nodes(db, run_id)
-                for node_id, row in nodes.items():
-                    if row["status"] != "PENDING":
-                        continue
-                    spec = _decode(row["spec"])
-                    if any(nodes[dep]["status"] != "SUCCEEDED" for dep in spec["deps"]):
-                        continue
-                    group = None
-                    if spec["kind"] == "task":
-                        if len(futures) >= workers:
+            budget_logged = False
+            timeout_logged = False
+
+            try:
+                while True:
+                    nodes = self._nodes(db, run_id)
+                    now_timed_out = deadline is not None and time.monotonic() >= deadline
+                    if now_timed_out:
+                        effective_cancel.set()
+                        if not timeout_logged:
+                            self._event(db, run_id, None, "RUN_TIMEOUT", timeout_seconds=timeout_seconds)
+                            db.commit()
+                            timeout_logged = True
+                    halt_dispatch = now_timed_out or effective_cancel.is_set()
+                    for node_id, row in nodes.items():
+                        if halt_dispatch:
+                            break
+                        if row["status"] != "PENDING":
                             continue
-                        operation = spec["inputs"].get("operation")
-                        if isinstance(operation, str) and operation in limits:
-                            if in_flight[operation] >= limits[operation]:
+                        spec = _decode(row["spec"])
+                        if any(nodes[dep]["status"] != "SUCCEEDED" for dep in spec["deps"]):
+                            continue
+                        group = None
+                        if spec["kind"] == "task":
+                            if deadline is not None and time.monotonic() >= deadline:
+                                effective_cancel.set()
+                                if not timeout_logged:
+                                    self._event(db, run_id, None, "RUN_TIMEOUT", timeout_seconds=timeout_seconds)
+                                    db.commit()
+                                    timeout_logged = True
+                                halt_dispatch = True
+                                break
+                            if max_cost_usd is not None and cumulative_cost >= max_cost_usd:
+                                if not budget_logged:
+                                    self._event(
+                                        db,
+                                        run_id,
+                                        None,
+                                        "BUDGET_REACHED",
+                                        cost_usd=round(cumulative_cost, 6),
+                                        max_cost_usd=max_cost_usd,
+                                    )
+                                    db.commit()
+                                    budget_logged = True
                                 continue
-                            group = operation
-                    fingerprint = self._fingerprint(run_id, version, row, spec, nodes)
-                    if spec["kind"] == "approval":
-                        content = self._approval_content(spec, nodes)
-                        rejected_at = self._rejected_revision(db, run_id, node_id, content)
-                        if rejected_at is not None:
-                            # A reviewer already turned this exact content down; do not ask again.
-                            error = f"ApprovalRejected: the same content was rejected at revision {rejected_at}"
-                            self._update(db, run_id, node_id, status="REJECTED", fingerprint=fingerprint,
-                                         token=None, error=error)
-                            self._event(db, run_id, node_id, "REJECTION_KEPT", fingerprint=fingerprint,
-                                        revision=row["revision"], content_sha256=content,
-                                        rejected_revision=rejected_at)
+                            if len(futures) >= workers:
+                                continue
+                            operation = spec["inputs"].get("operation")
+                            if isinstance(operation, str) and operation in limits:
+                                if in_flight[operation] >= limits[operation]:
+                                    continue
+                                group = operation
+                        fingerprint = self._fingerprint(run_id, version, row, spec, nodes)
+                        if spec["kind"] == "approval":
+                            content = self._approval_content(spec, nodes)
+                            rejected_at = self._rejected_revision(db, run_id, node_id, content)
+                            if rejected_at is not None:
+                                # A reviewer already turned this exact content down; do not ask again.
+                                error = f"ApprovalRejected: the same content was rejected at revision {rejected_at}"
+                                self._update(db, run_id, node_id, status="REJECTED", fingerprint=fingerprint,
+                                             token=None, error=error)
+                                self._event(db, run_id, node_id, "REJECTION_KEPT", fingerprint=fingerprint,
+                                            revision=row["revision"], content_sha256=content,
+                                            rejected_revision=rejected_at)
+                            else:
+                                token = _approval_token()
+                                self._update(db, run_id, node_id, status="AWAITING_APPROVAL", fingerprint=fingerprint,
+                                             token=token)
+                                self._event(db, run_id, node_id, "AWAITING_APPROVAL", fingerprint=fingerprint)
+                            db.commit()
                         else:
-                            token = _approval_token()
-                            self._update(db, run_id, node_id, status="AWAITING_APPROVAL", fingerprint=fingerprint,
-                                         token=token)
-                            self._event(db, run_id, node_id, "AWAITING_APPROVAL", fingerprint=fingerprint)
-                        db.commit()
-                    else:
-                        attempt = row["attempt"] + 1
-                        self._update(db, run_id, node_id, status="RUNNING", attempt=attempt,
-                                     fingerprint=fingerprint, error=None)
-                        self._event(db, run_id, node_id, "STARTED", attempt=attempt, fingerprint=fingerprint)
-                        db.commit()
-                        inputs = {dep: _decode(nodes[dep]["output"]) for dep in spec["deps"]}
-                        futures[pool.submit(handler, spec, inputs)] = (node_id, attempt, spec["retry_safe"], group)
+                            attempt = row["attempt"] + 1
+                            self._update(db, run_id, node_id, status="RUNNING", attempt=attempt,
+                                         fingerprint=fingerprint, error=None)
+                            self._event(db, run_id, node_id, "STARTED", attempt=attempt, fingerprint=fingerprint)
+                            db.commit()
+                            inputs = {dep: _decode(nodes[dep]["output"]) for dep in spec["deps"]}
+                            future = (
+                                pool.submit(handler, spec, inputs, cancel_event=effective_cancel)
+                                if accepts_cancel
+                                else pool.submit(handler, spec, inputs)
+                            )
+                            futures[future] = (node_id, attempt, spec["retry_safe"], group)
+                            if group is not None:
+                                in_flight[group] += 1
+                    if not futures:
+                        break
+                    while True:
+                        finished, _ = wait(futures, timeout=0.05, return_when=FIRST_COMPLETED)
+                        if finished:
+                            break
+                        if deadline is not None and time.monotonic() >= deadline:
+                            effective_cancel.set()
+                            if not timeout_logged:
+                                self._event(db, run_id, None, "RUN_TIMEOUT", timeout_seconds=timeout_seconds)
+                                db.commit()
+                                timeout_logged = True
+                    for future in finished:
+                        node_id, attempt, safe, group = futures.pop(future)
                         if group is not None:
-                            in_flight[group] += 1
-                if not futures:
-                    break
-                finished, _ = wait(futures, return_when=FIRST_COMPLETED)
-                for future in finished:
-                    node_id, attempt, safe, group = futures.pop(future)
-                    if group is not None:
-                        in_flight[group] -= 1
-                    try:
-                        output = _json(future.result())
-                        output.encode("utf-8")
-                    except Exception as exc:
-                        if isinstance(exc, InputRejected):
-                            state = "REJECTED"
-                        else:
-                            state = "FAILED" if safe else "UNCERTAIN"
-                        # Adapters write InputRejected messages themselves, so they are kept to say what to fix.
-                        error = f"InputRejected: {exc}" if state == "REJECTED" else type(exc).__name__
-                        self._update(db, run_id, node_id, status=state, error=error)
-                        self._event(db, run_id, node_id, state, attempt=attempt, error=error)
-                    else:
-                        self._update(db, run_id, node_id, status="SUCCEEDED", output=output)
-                        self._event(db, run_id, node_id, "SUCCEEDED", attempt=attempt)
-                    db.commit()
+                            in_flight[group] -= 1
+                        cumulative_cost += self._record_future_outcome(db, run_id, future, node_id, attempt, safe)
+                        db.commit()
+                    if (deadline is not None and time.monotonic() >= deadline) or effective_cancel.is_set():
+                        if deadline is not None and time.monotonic() >= deadline:
+                            effective_cancel.set()
+                            if not timeout_logged:
+                                self._event(db, run_id, None, "RUN_TIMEOUT", timeout_seconds=timeout_seconds)
+                                db.commit()
+                                timeout_logged = True
+                        if not futures:
+                            break
+            except KeyboardInterrupt:
+                effective_cancel.set()
+                while futures:
+                    finished, _ = wait(futures, timeout=5, return_when=FIRST_COMPLETED)
+                    if not finished:
+                        break
+                    for future in finished:
+                        node_id, attempt, safe, group = futures.pop(future)
+                        if group is not None:
+                            in_flight[group] -= 1
+                        self._record_future_outcome(db, run_id, future, node_id, attempt, safe)
+                        db.commit()
+                self._event(db, run_id, None, "RUN_INTERRUPTED")
+                db.commit()
+                raise
         return self.status(run_id)
 
     def retry(self, run_id, node_id):
@@ -421,13 +573,16 @@ class Engine:
             self._event(db, run_id, node_id, "RESOLVED", attempt=row["attempt"])
         return self.status(run_id)
 
-    def approve(self, run_id, node_id, token):
-        return self._decide_approval(run_id, node_id, token, approved=True)
+    def approve(self, run_id, node_id, token, *, reviewer=None, note=None):
+        return self._decide_approval(run_id, node_id, token, approved=True, reviewer=reviewer, note=note)
 
-    def reject(self, run_id, node_id, token):
-        return self._decide_approval(run_id, node_id, token, approved=False)
+    def reject(self, run_id, node_id, token, *, reason=None, reviewer=None):
+        return self._decide_approval(run_id, node_id, token, approved=False, reason=reason, reviewer=reviewer)
 
-    def _decide_approval(self, run_id, node_id, token, *, approved):
+    def _decide_approval(self, run_id, node_id, token, *, approved, reviewer=None, note=None, reason=None):
+        reviewer = _optional_label(reviewer, "reviewer")
+        note = _optional_label(note, "note")
+        reason = _optional_label(reason, "reason")
         with self._write() as db:
             version = self._run_info(db, run_id)["version"]
             nodes = self._nodes(db, run_id)
@@ -454,14 +609,28 @@ class Engine:
                 if rejected_at is not None:
                     raise ValueError(f"{node_id}: the same content was rejected at revision {rejected_at}; "
                                      "revise what it approves, then run again for a new token")
-                output = _json({"approved": True, "fingerprint": row["fingerprint"]})
+                payload = {"approved": True, "fingerprint": row["fingerprint"]}
+                if reviewer is not None:
+                    payload["reviewer"] = reviewer
+                if note is not None:
+                    payload["note"] = note
+                output = _json(payload)
                 self._update(db, run_id, node_id, status="SUCCEEDED", token=None, output=output)
-                self._event(db, run_id, node_id, "APPROVED", fingerprint=row["fingerprint"])
+                details = {"fingerprint": row["fingerprint"]}
+                if reviewer is not None:
+                    details["reviewer"] = reviewer
+                if note is not None:
+                    details["note"] = note
+                self._event(db, run_id, node_id, "APPROVED", **details)
             else:
-                self._update(db, run_id, node_id, status="REJECTED", token=None, output=None,
-                             error="ApprovalRejected")
-                self._event(db, run_id, node_id, "APPROVAL_REJECTED", fingerprint=row["fingerprint"],
-                            revision=row["revision"], content_sha256=content)
+                error = "ApprovalRejected" if reason is None else f"ApprovalRejected: {reason}"
+                self._update(db, run_id, node_id, status="REJECTED", token=None, output=None, error=error)
+                details = {"fingerprint": row["fingerprint"], "revision": row["revision"], "content_sha256": content}
+                if reviewer is not None:
+                    details["reviewer"] = reviewer
+                if reason is not None:
+                    details["reason"] = reason
+                self._event(db, run_id, node_id, "APPROVAL_REJECTED", **details)
         return self.status(run_id)
 
     def edit(self, run_id, node_id, inputs):

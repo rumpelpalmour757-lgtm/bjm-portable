@@ -1,0 +1,45 @@
+{
+  "version": "cross-model-review-v1",
+  "nodes": [
+    {
+      "id": "draft-a",
+      "kind": "task",
+      "deps": [],
+      "inputs": {
+        "text": "第一章：巡查员在交班登记本写明钥匙放在前台值班柜，并锁好备份箱。"
+      },
+      "retry_safe": true
+    },
+    {
+      "id": "claude-review-a",
+      "kind": "task",
+      "deps": ["draft-a"],
+      "inputs": {
+        "operation": "claude-review",
+        "model": "sonnet",
+        "focus": "dialogue-and-clarity",
+        "timeout_seconds": 180
+      },
+      "retry_safe": true
+    },
+    {
+      "id": "codex-review-a",
+      "kind": "task",
+      "deps": ["draft-a"],
+      "inputs": {
+        "operation": "codex-review",
+        "model": "gpt-5.4",
+        "focus": "continuity-and-edge-cases",
+        "reasoning_effort": "high",
+        "timeout_seconds": 180
+      },
+      "retry_safe": true
+    },
+    {
+      "id": "approve",
+      "kind": "approval",
+      "deps": ["claude-review-a", "codex-review-a"],
+      "inputs": {}
+    }
+  ]
+}

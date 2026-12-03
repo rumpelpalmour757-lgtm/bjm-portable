@@ -2,6 +2,29 @@
 
 日期按台北时间（UTC+8）记。
 
+## v1.13.0
+
+2026-12-03。升级至规则宪法 **BJM-AIC-1.3**、官方标签版 **Agent Skills `0.6.19`** 与 **图执行器 `v0.2.0`**（原生跨模型 Claude + Codex CLI 只读联审、费用/超时与进程树取消护栏、审批审计记录与 Windows 11 原生运行支持）。SQLite 表结构保持 `PRAGMA user_version = 1` 不变，继续向后兼容 v1.4 至 v1.12.1 建出的数据库。
+
+- **规则宪法升级至 `BJM-AIC-1.3`（`references/bjm-v3.2.md`）**：
+  - 与独立仓库 [rule-conflict-constitution v1.1](https://github.com/rumpelpalmour757-lgtm/rule-conflict-constitution) 对齐：在 §11.1 与 `AIC-013` 明确将 **AI 长期记忆、跨会话自动摘要与子代理／同伴输出** 归为不可信资料，禁止记忆写入的规则声称自动越权；在 §11.2 补充 `must`（必须）优先于 `should`（建议）、不溯及既往原则（新规则不静默改写已采纳成果，只在委托人点名之处修订）、临时规则失效期 `expires` 以及 `有效／被取代／待定` 与 `conflict-register/1` 状态（`in_force` / `superseded` / `pending`）的映射；在 `AIC-005` 明确发现先前报错或漏检时需如实补报并写清影响范围。
+- **Agent Skills 升级至 `0.6.19`（`vendor/agent-skills-0.6.19/` 与 `vendor/agent-skills-0.6.19.zip`）**：
+  - 删除 `vendor/agent-skills-0.6.18/` 与旧 ZIP，从 GitHub 下载官方源码归档 ZIP（`676,568` 字节，SHA-256 `8a687867ba65310d04c9baab059d716c152df9662f31cad99dcc61ca3fd8c297`，tag `530af0b4c37fa5210bdb1176d4a5d32e7a65bd7c`，提交 `57d90c8b288b6d87787e6451f24af6e095ef4488`，发布时间 `2026-12-03T05:46:21Z` / 北京时间 13:46）。按与 0.6.18 一致的规则展开至 `vendor/agent-skills-0.6.19/`（跳过 `.opencode/`，共 289 个文件，9 个 `.sh` 脚本已在 git 索引保留 `100755` 可执行位），保留全部 26 个技能模块；自带共享清单副本的模块由 12 个（16 份）扩展至 **15 个模块共 20 份**（新增 `references/agent-first-clis.md` 分发至 `code-review-and-quality`、`context-engineering`、`debugging-and-error-recovery`、`git-workflow-and-versioning`），并合并上游针对 `sdd-cache` SSRF、浅克隆边界误判与 `perl` 依赖的修复。
+  - 核对协议附录 C：表内引用的 12 个上游路径在 0.6.19 里均仍在，其中 4 个在 0.6.19 有更新（`code-review-and-quality/SKILL.md`、`debugging-and-error-recovery/SKILL.md`、`context-engineering/SKILL.md`、`evals/README.md`）。`references/methods.md` 全部 26 条相对路径已在本地核对存在。`vendor/` 下附带脚本未执行。
+- **图执行器升级至 `v0.2.0`（`graph-runtime/`）与脚本 Windows UTF-8 加固**：
+  - 新增共享审查内核与可注册适配层 [graph-runtime/reviewers.py](graph-runtime/reviewers.py)（`register_reviewer` / `get_reviewer`）及原生 **Codex CLI 只读结构化审查器** `codex-review`（`codex exec --sandbox read-only --ephemeral --output-schema ... --output-last-message ...`，支持可选 `reasoning_effort`），并新增跨模型联审示例 [graph-runtime/examples/cross_model_review.json](graph-runtime/examples/cross_model_review.json)。
+  - `claude_review.py` 支持可选 `[1m]` 长上下文模型后缀、可选 `timeout_seconds` 参数、从回传 JSON 提取可选 `cost_usd` 与 `duration_ms`，并保留 stderr 终端透传；`run_subprocess_cancellable` 配合 POSIX `killpg` 与 Windows `taskkill /PID ... /T /F` 彻底回收超时或被取消的子进程树，同时对 Windows `.bat`/`.cmd` 批处理包装明确拒绝启动。
+  - `engine.py` 与 `workflow.py` 在 `run` 新增 `--codex`、`--codex-workers`、`--max-cost-usd`（含跨续跑累计花费，触顶记录 `BUDGET_REACHED`）与 `--run-timeout`（触顶记录 `RUN_TIMEOUT`），支持 `SIGINT`/`SIGTERM` 有序收尾（写入 `RUN_INTERRUPTED`，不遗留 `RUNNING` 状态，退出码 130）；在 `approve` 新增可选 `--by` / `--note`，在 `reject` 新增可选 `--reason` / `--by`（须位于 `--` 之前，未提供可选项时错误文字与事件字段和 v0.1.9 逐字节一致）。
+  - 为 `graph-runtime/workflow.py`、`scripts/workflow.py` 与 `scripts/check_review_votes.py` 增加 Windows 控制台 UTF-8 输出重配。
+- **展示台与 CI 同步**：
+  - 新增 [.github/workflows/tests.yml](.github/workflows/tests.yml) 覆盖 Ubuntu（Python 3.10 / 3.12 / 3.13）与 Windows（Python 3.12）双套单测、演示与路由检查。
+  - 更新 `README.md`、`SKILL.md`、`THIRD-PARTY-NOTICES.md`、`graph-runtime/README.md`、`docs/index.html`、`docs/app.js`、首页徽章/CTA SVG 与 [docs/releases/v1.13.0.md](docs/releases/v1.13.0.md)，并将历史固定 ZIP 链接统一改为仓库 Releases 页面以免手动发布前出现 404。
+- **测试与验证（2026-12-03 · Windows 11 · Python 3.12.10）**：
+  - `python -B -m unittest discover -s tests -v`：53 项运行，52 通过，1 项按设计跳过（`needs /dev/full`）。
+  - `python -B -m unittest discover -s graph-runtime/tests -v`：55 项运行，42 通过（含新增 [tests/test_v020_features.py](graph-runtime/tests/test_v020_features.py) 与跨平台 Claude 审查测试），13 项按设计跳过（原 POSIX Shell 模拟剧本）。
+  - `python -B graph-runtime/demo.py` 连续运行 5 次全部通过（22 条事件）；`node --check docs/app.js` 与 `scripts/workflow.py route` 通过。
+  - **未验证**：真实付费 Claude Code 与 Codex CLI 调用（均由本地模拟程序测试）、macOS、新一轮 Linux CI 实跑结果（需 push 后触发）、以及采用 BJM 前后的实际质量对照。
+
 ## v1.12.1
 
 2026-11-27。在本仓库 v1.10.1 上合入作者交来的 v1.12 包里 v1.11、v1.12 两版新加的东西：`events --after` 和 `--limit` 分页读取执行记录、只由 `init` 建库、打开库以前检查线程上限，以及 Agent Skills 0.6.18；再按复核改了几处。在本仓库里，上一版是 v1.10.1。v1.11 是作者在自己的 v1.10 上做的，v1.12 又在 v1.11 上做，两版都没进本仓库，所以三方合并以作者交来的 v1.10 包为底，一边是 v1.12 包，一边是本仓库 v1.10.1。这一版改过它们的代码、测试和说明，照本仓库的习惯（作者交来的版本在仓库里改过的，版本号加 .1）不叫 v1.12，记作 v1.12.1；本仓库从 v1.10.1 直接到 v1.12.1，v1.11 没有单独进本仓库。协议的规则、`SKILL.md`、`scripts/`、`tests/`、检查点格式和图执行器的数据库结构与 v1.10.1 相同；协议只改了附录 C“改编依据”里的一句说明。

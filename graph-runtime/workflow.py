@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""Run an SQLite-backed BJM graph with local and opt-in Claude Code tasks."""
+"""Run an SQLite-backed BJM graph with local and opt-in Claude/Codex CLI reviewers."""
 
 import argparse
 import hashlib
+import inspect
 import json
+import math
 from pathlib import Path
 import shutil
+import signal
 import sqlite3
 import sys
+import threading
 import time
 
 from engine import Engine, InputRejected
-from claude_review import OPERATION, node_problem, review
+from claude_review import OPERATION
+from reviewers import CODEX_OPERATION, get_reviewer, utf8_stdio
 
 
 def demo_handler(fail_before):
@@ -70,6 +75,13 @@ def parser_for_cli():
     run.add_argument("--claude", action="store_true", help="allow declared review nodes to send inputs to Claude Code")
     run.add_argument("--claude-workers", type=int, metavar="N",
                      help="limit concurrent Claude Code review nodes within the worker pool")
+    run.add_argument("--codex", action="store_true", help="allow declared codex-review nodes to send inputs to Codex CLI")
+    run.add_argument("--codex-workers", type=int, metavar="N",
+                     help="limit concurrent Codex review nodes within the worker pool")
+    run.add_argument("--max-cost-usd", type=float, metavar="USD",
+                     help="stop dispatching new tasks once cumulative recorded cost reaches USD")
+    run.add_argument("--run-timeout", type=float, metavar="SECONDS",
+                     help="stop the run and cancel active reviewers after SECONDS")
     run.add_argument("--fail-before", metavar="NODE", help="simulate a timeout in the demo adapter")
     commands.add_parser("status")
     events = commands.add_parser("events")
@@ -79,10 +91,16 @@ def parser_for_cli():
     edit = commands.add_parser("edit")
     edit.add_argument("node")
     edit.add_argument("inputs", type=object_argument)
-    for command in ("approve", "reject"):
-        decision = commands.add_parser(command)
-        decision.add_argument("node")
-        decision.add_argument("token")
+    approve = commands.add_parser("approve")
+    approve.add_argument("node")
+    approve.add_argument("token")
+    approve.add_argument("--by", dest="reviewer", help="reviewer identity recorded with this approval")
+    approve.add_argument("--note", help="optional note recorded with this approval")
+    reject = commands.add_parser("reject")
+    reject.add_argument("node")
+    reject.add_argument("token")
+    reject.add_argument("--reason", help="explicit reason recorded with this rejection")
+    reject.add_argument("--by", dest="reviewer", help="reviewer identity recorded with this rejection")
     resolve = commands.add_parser("resolve")
     resolve.add_argument("node")
     resolve.add_argument("output", type=object_argument)
@@ -91,53 +109,145 @@ def parser_for_cli():
 
 def check_review_nodes(nodes, remedy):
     """Stop before any branch runs when a review node's own declaration is unusable."""
-    reviews = [node for node in nodes if node["kind"] == "task" and node["inputs"].get("operation") == OPERATION]
-    for node in reviews:
-        problem = node_problem(node)
+    reviews = []
+    for node in nodes:
+        if node["kind"] != "task":
+            continue
+        operation = node["inputs"].get("operation")
+        adapter = get_reviewer(operation)
+        if adapter is None:
+            continue
+        reviews.append(node)
+        problem = adapter["problem"](node)
         if problem is not None:
-            raise ValueError(f"{node['id']}: Claude review {problem}; {remedy}")
+            if operation == OPERATION:
+                raise ValueError(f"{node['id']}: Claude review {problem}; {remedy}")
+            prefix = "" if problem.startswith(f"{node['id']}:") else f"{node['id']}: "
+            raise ValueError(f"{prefix}{problem}; {remedy}")
     return reviews
 
 
-def run_tasks(engine, args):
-    demo = demo_handler(args.fail_before)
-    executable = None
+def _resolve_cli_executable(binary_name, label):
+    program = shutil.which(binary_name)
+    if program is None:
+        raise ValueError(f"install the {label} binary and make it available on PATH")
+    if Path(program).suffix.lower() in (".bat", ".cmd"):
+        raise ValueError(
+            f"refusing Windows batch script ({program}); install the native {label} binary and make it available on PATH"
+        )
+    return Path(program).absolute()
+
+
+def _invoke_reviewer(runner, executable, node, dependencies, cancel_event):
+    try:
+        params = inspect.signature(runner).parameters
+        accepts_cancel = "cancel_event" in params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+        positional_count = sum(
+            1 for p in params.values()
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        )
+    except (TypeError, ValueError):
+        accepts_cancel = False
+        positional_count = 3
+    if positional_count == 2 and not accepts_cancel:
+        return runner(node, dependencies)
+    if accepts_cancel:
+        return runner(executable, node, dependencies, cancel_event=cancel_event)
+    return runner(executable, node, dependencies)
+
+
+def run_tasks(engine, args, *, claude_command=None, codex_command=None, cancel_event=None):
+    demo = demo_handler(getattr(args, "fail_before", None))
+    executables = {}
 
     def preflight(queued, runnable):
-        nonlocal executable
-        # Every queued review's declaration is checked, but Claude Code is needed only if one can start now.
+        # Every queued review's declaration is checked, but external CLIs are needed only if one can start now.
         check_review_nodes(queued, "fix its inputs with edit, or its deps in a new run")
-        if not any(node["inputs"].get("operation") == OPERATION for node in runnable):
-            return
-        if not args.claude:
-            raise ValueError("Claude review nodes require run --claude")
-        program = shutil.which("claude")
-        if program is None or Path(program).suffix.lower() in (".bat", ".cmd"):
-            raise ValueError("install the Claude Code binary and make it available on PATH")
-        executable = Path(program).absolute()
+        runnable_ops = {node["inputs"].get("operation") for node in runnable}
+        if OPERATION in runnable_ops:
+            if not getattr(args, "claude", False):
+                raise ValueError("Claude review nodes require run --claude")
+            executables[OPERATION] = (
+                claude_command
+                if claude_command is not None
+                else _resolve_cli_executable("claude", "Claude Code")
+            )
+        if CODEX_OPERATION in runnable_ops:
+            if not getattr(args, "codex", False):
+                raise ValueError("Codex review nodes require run --codex")
+            executables[CODEX_OPERATION] = (
+                codex_command
+                if codex_command is not None
+                else _resolve_cli_executable("codex", "Codex CLI")
+            )
 
-    def handle(node, dependencies):
-        if node["inputs"].get("operation") == OPERATION and node["id"] != args.fail_before:
-            if executable is None:
+    def handle(node, dependencies, cancel_event=None):
+        operation = node["inputs"].get("operation", "draft")
+        adapter = get_reviewer(operation)
+        if adapter is not None and node["id"] != getattr(args, "fail_before", None):
+            executable = executables.get(operation)
+            if operation in (OPERATION, CODEX_OPERATION) and executable is None:
                 # The engine only dispatches nodes it showed to preflight; never start an unchecked program.
-                raise RuntimeError("Claude review node was not checked before the run")
-            return review(executable, node, dependencies)
+                raise RuntimeError(f"{operation} node was not checked before the run")
+            return _invoke_reviewer(adapter["runner"], executable, node, dependencies, cancel_event)
         return demo(node, dependencies)
 
-    limits = {} if args.claude_workers is None else {OPERATION: args.claude_workers}
-    engine.run(args.run_id, handle, args.workers, preflight=preflight, worker_limits=limits)
+    limits = {}
+    if getattr(args, "claude_workers", None) is not None:
+        limits[OPERATION] = args.claude_workers
+    if getattr(args, "codex_workers", None) is not None:
+        limits[CODEX_OPERATION] = args.codex_workers
+    engine.run(
+        args.run_id,
+        handle,
+        args.workers,
+        preflight=preflight,
+        worker_limits=limits,
+        max_cost_usd=getattr(args, "max_cost_usd", None),
+        timeout_seconds=getattr(args, "run_timeout", None),
+        cancel_event=cancel_event,
+    )
+
+
+def _validate_run_options(args):
+    # Checked before the database is opened, so a bad limit leaves the file as it was.
+    if args.workers < 1:
+        raise ValueError("--workers must be a positive integer")
+    if args.claude_workers is not None and args.claude_workers < 1:
+        raise ValueError("--claude-workers must be a positive integer")
+    if args.codex_workers is not None and args.codex_workers < 1:
+        raise ValueError("--codex-workers must be a positive integer")
+    if args.max_cost_usd is not None and (not math.isfinite(args.max_cost_usd) or args.max_cost_usd <= 0):
+        raise ValueError("--max-cost-usd must be a positive number")
+    if args.run_timeout is not None and (not math.isfinite(args.run_timeout) or args.run_timeout <= 0):
+        raise ValueError("--run-timeout must be a positive number")
+
+
+def _validate_decision_options(args):
+    for opt, field in (("reviewer", "--by"), ("note", "--note"), ("reason", "--reason")):
+        value = getattr(args, opt, None)
+        if value is not None and not value.strip():
+            raise ValueError(f"{field} must be a nonempty string")
 
 
 def main():
+    utf8_stdio()
     parser = parser_for_cli()
     args = parser.parse_args()
+    previous_sigterm = None
+    on_main = threading.current_thread() is threading.main_thread() and hasattr(signal, "SIGTERM")
+    if on_main:
+        def _sigterm_to_interrupt(signum, frame):
+            raise KeyboardInterrupt
+        previous_sigterm = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, _sigterm_to_interrupt)
     try:
         if args.command == "run":
-            # Checked before the database is opened, so a bad limit leaves the file as it was.
-            if args.workers < 1:
-                raise ValueError("--workers must be a positive integer")
-            if args.claude_workers is not None and args.claude_workers < 1:
-                raise ValueError("--claude-workers must be a positive integer")
+            _validate_run_options(args)
+        elif args.command in ("approve", "reject"):
+            _validate_decision_options(args)
         if args.command != "init" and not args.db.is_file():
             raise ValueError("database does not exist; initialize the run first")
         engine = Engine(args.db, initialize=args.command == "init")
@@ -154,17 +264,24 @@ def main():
         elif args.command == "edit":
             engine.edit(run_id, args.node, args.inputs)
         elif args.command == "approve":
-            engine.approve(run_id, args.node, args.token)
+            engine.approve(run_id, args.node, args.token, reviewer=args.reviewer, note=args.note)
         elif args.command == "reject":
-            engine.reject(run_id, args.node, args.token)
+            engine.reject(run_id, args.node, args.token, reason=args.reason, reviewer=args.reviewer)
         elif args.command == "resolve":
             engine.resolve(run_id, args.node, args.output)
         if args.command == "events":
             result = engine.events(run_id, after=args.after, limit=args.limit)
         else:
             result = engine.status(run_id)
+    except KeyboardInterrupt:
+        sys.stderr.write("workflow: interrupted\n")
+        sys.stderr.flush()
+        raise SystemExit(130)
     except (KeyError, OSError, RuntimeError, ValueError, sqlite3.Error) as error:
         parser.exit(2, f"workflow: {error}\n")
+    finally:
+        if on_main and previous_sigterm is not None:
+            signal.signal(signal.SIGTERM, previous_sigterm)
     print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
 
 

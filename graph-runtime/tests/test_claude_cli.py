@@ -8,8 +8,10 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflow.py"
@@ -373,6 +375,144 @@ class ClaudeReviewCLITest(unittest.TestCase):
         self.assertLess(finished[first], started[second])
         self.assertEqual(self.cli("run", "--claude", "--claude-workers", "1"), result)
         self.assertEqual(len(self.call_log()), 2)
+
+
+class ClaudeReviewCrossPlatformTest(unittest.TestCase):
+    """Cross-platform Claude review tests runnable on both Windows and POSIX without shell scripts."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.workspace = Path(temporary.name)
+        runtime_dir = Path(__file__).resolve().parents[1]
+        if str(runtime_dir) not in sys.path:
+            sys.path.insert(0, str(runtime_dir))
+        import claude_review
+        import engine as bjm_engine
+        import workflow as bjm_workflow
+
+        self.claude_review = claude_review
+        self.engine_mod = bjm_engine
+        self.workflow_mod = bjm_workflow
+
+    def write_mock_claude(self, mode="ok"):
+        script = self.workspace / f"mock_claude_{mode}.py"
+        script.write_text(
+            """
+import json, sys
+
+mode = sys.argv[1]
+raw = sys.stdin.read()
+data = json.loads(raw)
+args = sys.argv[2:]
+if mode == "exit":
+    sys.stderr.write("mock auth failure detail\\n")
+    sys.exit(1)
+candidate = data["candidate"]
+quote = candidate[:6] if mode == "ok" else ("。" if mode == "punct" else "NOT_IN_DRAFT")
+findings = [{"quote": quote, "issue": "Check wording", "suggestion": "Clarify sentence"}]
+payload = {
+    "type": "result",
+    "subtype": "success",
+    "is_error": False,
+    "session_id": "cross-session-1",
+    "structured_output": {"findings": findings},
+    "modelUsage": {"claude-sonnet-4-6[1m]": {"inputTokens": 100}},
+    "total_cost_usd": 0.042,
+    "duration_ms": 1250,
+}
+print(json.dumps(payload, ensure_ascii=False))
+""".lstrip(),
+            encoding="utf-8",
+        )
+        return script
+
+    def test_accepts_command_sequence_1m_model_suffix_and_metrics(self):
+        mock = self.write_mock_claude("ok")
+        node = {
+            "id": "review-a",
+            "kind": "task",
+            "deps": ["draft-a"],
+            "inputs": {
+                "operation": "claude-review",
+                "model": "sonnet[1m]",
+                "focus": "clarity",
+                "timeout_seconds": 30,
+            },
+        }
+        candidate = "第一章：巡查员在值班台写下交接记录。"
+        report = self.claude_review.review(
+            [sys.executable, str(mock), "ok"],
+            node,
+            {"draft-a": {"text": candidate}},
+        )
+        self.assertEqual(report["session_id"], "cross-session-1")
+        self.assertEqual(report["model_requested"], "sonnet[1m]")
+        self.assertEqual(report["models_reported"], ["claude-sonnet-4-6[1m]"])
+        self.assertEqual(report["artifact_sha256"], hashlib.sha256(candidate.encode("utf-8")).hexdigest())
+        self.assertEqual(report["cost_usd"], 0.042)
+        self.assertEqual(report["duration_ms"], 1250)
+        self.assertEqual(len(report["findings"]), 1)
+
+        for bad_timeout in (0, -5, True, 4000):
+            bad_node = {
+                **node,
+                "inputs": {**node["inputs"], "timeout_seconds": bad_timeout},
+            }
+            self.assertIsNotNone(self.claude_review.node_problem(bad_node))
+
+    def test_rejects_windows_batch_wrappers_and_forwards_stderr_on_error(self):
+        import os
+
+        cmd_file = self.workspace / "claude.cmd"
+        bat_file = self.workspace / "claude.bat"
+        cmd_file.write_text("@echo off\r\n", encoding="utf-8")
+        bat_file.write_text("@echo off\r\n", encoding="utf-8")
+        node = {
+            "id": "review-a",
+            "kind": "task",
+            "deps": ["draft-a"],
+            "inputs": {"operation": "claude-review", "model": "sonnet", "focus": "clarity"},
+        }
+        for wrapper in (cmd_file, bat_file):
+            with self.subTest(wrapper=wrapper.name):
+                with self.assertRaises(self.claude_review.ClaudeLaunchError):
+                    self.claude_review.review(wrapper, node, {"draft-a": {"text": "Sample draft text."}})
+
+        with patch.dict(os.environ, {"PATH": str(self.workspace), "PATHEXT": ".CMD;.BAT;.EXE"}):
+            with patch("shutil.which", return_value=str(cmd_file)):
+                with self.assertRaisesRegex(ValueError, "refusing Windows batch script"):
+                    self.workflow_mod._resolve_cli_executable("claude", "Claude Code")
+
+        err_script = self.write_mock_claude("exit")
+        stderr_capture = tempfile.TemporaryFile("w+", encoding="utf-8")
+        self.addCleanup(stderr_capture.close)
+        with patch.object(sys, "stderr", stderr_capture):
+            with self.assertRaises(self.claude_review.ClaudeProcessError):
+                self.claude_review.review(
+                    [sys.executable, str(err_script), "exit"],
+                    node,
+                    {"draft-a": {"text": "Sample draft text."}},
+                )
+        stderr_capture.seek(0)
+        self.assertIn("mock auth failure detail", stderr_capture.read())
+
+    def test_rejects_punctuation_and_invented_quotes_cross_platform(self):
+        node = {
+            "id": "review-a",
+            "kind": "task",
+            "deps": ["draft-a"],
+            "inputs": {"operation": "claude-review", "model": "haiku", "focus": "clarity"},
+        }
+        for mode in ("punct", "invented"):
+            mock = self.write_mock_claude(mode)
+            with self.subTest(mode=mode):
+                with self.assertRaises(self.claude_review.ClaudeReportError):
+                    self.claude_review.review(
+                        [sys.executable, str(mock), mode],
+                        node,
+                        {"draft-a": {"text": "第一章：巡查员记录。"}},
+                    )
 
 
 if __name__ == "__main__":

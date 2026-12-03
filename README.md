@@ -25,17 +25,17 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img alt="版本 v1.12.1" src="docs/images/home/badge-version.svg" width="93" height="26"></a>
+  <a href="CHANGELOG.md"><img alt="版本 v1.13.0" src="docs/images/home/badge-version.svg" width="93" height="26"></a>
   <a href="references/bjm-v3.2.md"><img alt="协议 BJM v3.2" src="docs/images/home/badge-protocol.svg" width="111" height="26"></a>
   <a href="references/methods.md"><img alt="工程模块 26 个" src="docs/images/home/badge-modules.svg" width="113" height="26"></a>
-  <a href="#可选的本地核验"><img alt="测试 BJM 36 项、匿名对照材料 12 项、收票 5 项、图执行器 41 项" src="docs/images/home/badge-tests.svg" width="115" height="26"></a>
+  <a href="#可选的本地核验"><img alt="测试 BJM 53 项（52 通过/1 跳过）、图执行器 55 项（42 通过/13 跳过）" src="docs/images/home/badge-tests.svg" width="115" height="26"></a>
   <a href="graph-runtime/README.md"><img alt="图执行器需要 Python 3.10+" src="docs/images/home/badge-python.svg" width="106" height="26"></a>
   <a href="LICENSE"><img alt="许可 MIT" src="docs/images/home/badge-license.svg" width="79" height="26"></a>
 </p>
 
 <p align="center">
   <a href="https://rumpelpalmour757-lgtm.github.io/bjm-portable/"><img alt="打开交互展示台（GitHub Pages）" src="docs/images/home/cta-showcase.svg" width="151" height="38"></a>
-  <a href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/releases/download/v1.12.1/bjm-portable-v1.12.1.zip"><img alt="下载完整包（v1.12.1）" src="docs/images/home/cta-download.svg" width="169" height="38"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/releases"><img alt="前往 GitHub Releases（v1.13.0）" src="docs/images/home/cta-download.svg" width="196" height="38"></a>
   <a href="SKILL.md"><img alt="从入口文件 SKILL.md 开始" src="docs/images/home/cta-skill.svg" width="167" height="38"></a>
 </p>
 
@@ -100,9 +100,9 @@ python scripts/workflow.py evaluate examples/checkpoint.json
 
 <a name="可选的图执行器"></a>
 
-想看中断后如何恢复，可用 Python 3.10 或更新版本运行 `python3 -B graph-runtime/demo.py`。本地演示模拟两章联审，可以看到其中一支失败后如何补跑，以及稿件变化后旧审批如何失效。实际使用 Claude Code 审稿需要另行安装并显式启用 `run --claude`。[图执行器用法](graph-runtime/README.md)
+想看中断后如何恢复，可用 Python 3.10 或更新版本运行 `python -B graph-runtime/demo.py`（Linux/macOS 可用 `python3`）。本地演示模拟两章联审，可以看到其中一支失败后如何补跑，以及稿件变化后旧审批如何失效。图执行器 `v0.2.0` 起除 Claude Code（`--claude`）外还支持 Codex CLI（`--codex`）跨模型只读联审、预算（`--max-cost-usd`）与运行超时/信号清理护栏（`--run-timeout` / `SIGINT` / `SIGTERM`），以及 `approve`/`reject` 审核者与理由记录。[图执行器 v0.2.0 用法](graph-runtime/README.md)
 
-v1.12.1 的发布测试在 Linux 上用 Python 3.11、3.12、3.13 跑过，涵盖 53 项工作流、匿名对照及收票测试，以及 41 项图执行器测试。Claude Code 接入使用模拟程序测试。真实模型调用、Windows、macOS，以及采用 BJM 前后的交付质量差异尚未验证。[版本与验证记录](CHANGELOG.md)
+v1.13.0（协议宪法 `BJM-AIC-1.3` / 内置 Agent Skills `0.6.19` / 图执行器 `v0.2.0`）已在 **Windows 11（Python 3.12.10）** 实跑验证：主套件 53 项通过 52 项（1 项因 POSIX `/dev/full` 跳过），图执行器 55 项通过 42 项（13 项因原 POSIX shell 模拟剧本跳过），连续 5 次运行 `graph-runtime/demo.py` 全部通过，Claude Code 与 Codex CLI 接入均使用本地模拟 CLI 测试。上一版 v1.12.1 另在 Linux（Python 3.11 / 3.12 / 3.13）通过主套件 53 项与图执行器 41 项。**真实付费模型调用、macOS、新一轮 Linux CI（已配置 `.github/workflows/tests.yml`），以及采用 BJM 前后的交付质量差异尚未验证。**[版本与验证记录](CHANGELOG.md)
 
 <a name="和另外两个仓库的关系"></a>
 <a name="获取和许可"></a>
