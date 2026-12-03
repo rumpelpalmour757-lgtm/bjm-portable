@@ -15,7 +15,7 @@
 
 - 标签源码 ZIP（`vendor/agent-skills-0.6.19.zip`，676,568 字节）的 SHA-256：`8a687867ba65310d04c9baab059d716c152df9662f31cad99dcc61ca3fd8c297`；ZIP 注释里记的提交是 `57d90c8b288b6d87787e6451f24af6e095ef4488`。这两个值在 v1.13.1 对着包里的 ZIP 重新算过、读过。v1.13.0 的这一行还留着 0.6.18 那份 ZIP 的 SHA-256（`d6bade14…`）和提交（`e997ac5b…`），和包里的文件对不上，已更正。
 - 展开目录和 ZIP 的差别：原包里的符号链接 `.opencode/skills -> ../skills/` 只在 ZIP 里，展开目录没有 `.opencode/`。其余文件逐字节相同；`hooks/` 下 7 个、`skills/idea-refine/scripts/` 下 1 个和 `skills/accessibility-engineering/scripts/` 下 1 个 shell 脚本照 ZIP 保留可执行位。
-- `references/bjm-v3.2.md` 参考 Agent Skills 改写，出处见那一页“改编依据”一节。那一节写的是当时依据的 `agent-skills-main.zip` 快照（0.6.15 前后的 main 分支）；本仓库现已升级并自带 `0.6.19` 标签的源码包（提交 `57d90c8b288b6d87787e6451f24af6e095ef4488`，ZIP 676,568 字节，SHA-256 `8a687867ba65310d04c9baab059d716c152df9662f31cad99dcc61ca3fd8c297`，这三项 v1.13.1 对着包里的文件核过；附注标签对象 `530af0b4c37fa5210bdb1176d4a5d32e7a65bd7c` 和“与 GitHub 官方源码归档逐字节相同”照 v1.13.0 的记录，v1.13.1 没有联网重核；展开目录含 289 个文件，已按沿用规则跳过 `.opencode/`，26 个模块、`15` 个模块带共 `20` 份 `references/shared/` 副本、9 个 `.sh` 保留 `100755` 可执行位）。
+- `references/bjm-v3.2.md` 参考 Agent Skills 改写，出处见那一页“改编依据”一节。那一节写的是当时依据的 `agent-skills-main.zip` 快照（0.6.15 前后的 main 分支）；本仓库现已升级并自带 `0.6.19` 标签的源码包（提交 `57d90c8b288b6d87787e6451f24af6e095ef4488`，ZIP 676,568 字节，SHA-256 `8a687867ba65310d04c9baab059d716c152df9662f31cad99dcc61ca3fd8c297`，这三项 v1.13.1 对着包里的文件核过；附注标签对象 `530af0b4c37fa5210bdb1176d4a5d32e7a65bd7c` 和它指向的这个提交，v1.13.1 用 `git ls-remote` 对着公开的上游仓库查过，`refs/tags/0.6.19` 和 `refs/tags/0.6.19^{}` 正是这两个值；“与 GitHub 官方源码归档逐字节相同”照 v1.13.0 的记录，v1.13.1 没有下载官方归档来比对，未复核；展开目录含 289 个文件，已按沿用规则跳过 `.opencode/`，26 个模块、`15` 个模块带共 `20` 份 `references/shared/` 副本、9 个 `.sh` 保留 `100755` 可执行位）。
 - 再分发 `vendor/` 下的文件时，请把 Agent Skills 的版权行和许可声明一起带上。
 
 Agent Skills 的许可声明原文如下，配上表里的版权行：

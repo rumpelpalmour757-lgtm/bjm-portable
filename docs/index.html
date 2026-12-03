@@ -369,8 +369,8 @@
           <div class="callout callout-ok">
             <strong>已实际验证的内容（v1.13.1：Linux 本地；v1.13.0：GitHub Actions 记录）</strong>
             <ul class="detail-list" style="margin-top:8px;">
-              <li><strong>主套件 53 项</strong>：v1.13.1 在 Linux 本地（Python 3.13）全过 53 项（0 跳过）。v1.13.0 的 GitHub Actions 四个作业（Ubuntu Python 3.10 / 3.12 / 3.13、Windows Server 2025 Python 3.12）均成功；照那一版的记录，Windows 通过 52 项，按设计跳过 1 项 <code>needs /dev/full</code>。</li>
-              <li><strong>图执行器 80 项</strong>：v1.13.1 在 Linux 本地全过 80 项（0 跳过），其中 24 项是这一版新增的（预算漏算、中断收尾、Codex 工作目录、适配器调用约定、跨模型声明）。v1.13.0 当时是 56 项；照那一版的记录，Ubuntu 全过，Windows 通过 43 项，按设计跳过 13 项 POSIX shell 剧本。</li>
+              <li><strong>主套件 53 项</strong>：v1.13.1 在 Linux 本地（Python 3.13）全过 53 项（0 跳过）。v1.13.0 的 GitHub Actions 四个作业（Ubuntu Python 3.10 / 3.12 / 3.13、Windows Server 2025 Python 3.12）均成功；v1.13.1 读过 run 47089735298 的作业日志：Ubuntu 各 53 项全过，Windows 通过 52 项，跳过 1 项 <code>needs /dev/full</code>。</li>
+              <li><strong>图执行器 85 项</strong>：v1.13.1 在 Linux 本地全过 85 项（0 跳过），其中 29 项是这一版新增的（预算漏算、中断收尾、Codex 工作目录、适配器调用约定、跨模型声明）。v1.13.0 当时是 56 项；同一份作业日志里，Ubuntu 各 56 项全过，Windows 通过 43 项，跳过 13 项 POSIX shell 剧本。</li>
               <li><strong>演示与跨版本库兼容</strong>：<code>demo.py</code> 在 v1.13.1 的 Linux 本地跑通；<code>PRAGMA user_version = 1</code> 不变，继续读 v0.1.9 及更早建出的运行库。</li>
               <li><strong>模块化与链接校验</strong>：<code>references/methods.md</code> 的 26 个 Agent Skills 0.6.19 模块链接在 v1.13.1 逐条核对存在（15 个模块带 20 份共享资料副本），9 个 <code>.sh</code> 在 git 里保留可执行权限位。</li>
             </ul>
@@ -403,8 +403,8 @@
               </tr>
               <tr>
                 <td>图执行器回归测试（<code>graph-runtime/tests/</code>）</td>
-                <td><span class="badge badge-ok">Linux 本地 80/80</span></td>
-                <td>v1.13.1 在 Linux 本地全过 80 项，含 <code>codex-review</code>、预算记账、中断收尾、审批审计与 UTF-8 输出；新增的 24 项在 Windows 上未验证（v1.13.0 的 CI 记录为 Ubuntu 56/56、Windows 43/56）</td>
+                <td><span class="badge badge-ok">Linux 本地 85/85</span></td>
+                <td>v1.13.1 在 Linux 本地全过 85 项，含 <code>codex-review</code>、预算记账、中断收尾、审批审计与 UTF-8 输出；新增的 29 项在 Windows 上未验证（v1.13.0 的 CI 记录为 Ubuntu 56/56、Windows 43/56）</td>
               </tr>
               <tr>
                 <td>Claude / Codex 并行审稿接入</td>
