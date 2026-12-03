@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>BJM 通用迁移包 v1.13.0 · 离线交互展示台（BJM v3.2 / AIC-1.3）</title>
-  <meta name="description" content="Builder–Judge–Manager（BJM v3.2 / BJM-AIC-1.3）通用迁移包交互展示台：01–05 主循环拆解、9 种任务意图 × 7 类领域路由器、26 个 Agent Skills 0.6.19 工程模块检索、检查点版本漂移 RECHECK 演示、图执行器 v0.2.0 跨模型审稿护栏与诚实验证边界。零外部依赖，离线可用。">
+  <title>BJM 通用迁移包 v1.13.1 · 离线交互展示台（BJM v3.2 / AIC-1.3）</title>
+  <meta name="description" content="Builder–Judge–Manager（BJM v3.2 / BJM-AIC-1.3）通用迁移包交互展示台：01–05 主循环拆解、9 种任务意图 × 7 类领域路由器、26 个 Agent Skills 0.6.19 工程模块检索、检查点版本漂移 RECHECK 演示、图执行器 v0.2.1 审稿护栏与诚实验证边界。零外部依赖，离线可用。">
   <link rel="icon" type="image/svg+xml" href="images/logo.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -14,7 +14,7 @@
       <div class="brand">
         <img src="images/logo.svg" alt="BJM 通用迁移包图标">
         <div>
-          <div class="brand-title">BJM 通用迁移包 <span class="badge badge-accent">v1.13.0 · BJM-AIC-1.3 · MIT</span></div>
+          <div class="brand-title">BJM 通用迁移包 <span class="badge badge-accent">v1.13.1 · BJM-AIC-1.3 · MIT</span></div>
           <div class="brand-sub">Builder 产出 · Judge 核对 · Manager 决定 · 离线零依赖交互展示台</div>
         </div>
       </div>
@@ -38,14 +38,14 @@
     <!-- ==================== Tab 1: 总览与主循环 ==================== -->
     <section id="panel-overview" class="panel active" role="tabpanel" aria-labelledby="tab-overview">
       <div class="hero">
-        <div class="hero-eyebrow">BJM v3.2 · AIC-1.3 · v1.13.0 · MIT LICENSE</div>
+        <div class="hero-eyebrow">BJM v3.2 · AIC-1.3 · v1.13.1 · MIT LICENSE</div>
         <h1>Builder 产出，Judge 核对，Manager 决定下一步，采纳由你定</h1>
         <p class="hero-lead">
-          一套能随项目迁移的 AI 智能体工作流。你可以把单文件 <code>SKILL.md</code> 直接当提示词交给 AI，无需安装 Python；遇到多步依赖、版本漂移或 Claude/Codex 跨模型并行联审时，再用内置的只读核验脚本 <code>scripts/workflow.py</code>、26 个工程模块与 SQLite 图执行器收住证据、费用和权限边界。
+          一套能随项目迁移的 AI 智能体工作流。你可以把单文件 <code>SKILL.md</code> 直接当提示词交给 AI，无需安装 Python；遇到多步依赖、版本漂移或要并行跑 Claude/Codex 审稿节点时，再用内置的只读核验脚本 <code>scripts/workflow.py</code>、26 个工程模块与 SQLite 图执行器收住证据、费用和权限边界。
         </p>
         <div class="hero-cta">
           <button type="button" class="btn btn-primary" data-jump="router">打开任务路由器</button>
-          <a class="btn btn-navy" href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/releases" target="_blank" rel="noopener">前往 GitHub Releases (v1.13.0)</a>
+          <a class="btn btn-navy" href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/releases" target="_blank" rel="noopener">前往 GitHub Releases (v1.13.1)</a>
           <a class="btn" href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/blob/main/SKILL.md" target="_blank" rel="noopener">在 GitHub 查看 SKILL.md</a>
         </div>
         <div class="grid-4">
@@ -58,8 +58,8 @@
             <div class="stat-label">内置 Agent Skills 0.6.19，15 个模块带 20 份共享清单副本</div>
           </div>
           <div class="stat-box">
-            <div class="stat-val">v1.13.0 / AIC-1.3</div>
-            <div class="stat-label">含只读核验脚本、匿名收票与图执行器 v0.2.0</div>
+            <div class="stat-val">v1.13.1 / AIC-1.3</div>
+            <div class="stat-label">含只读核验脚本、匿名收票与图执行器 v0.2.1</div>
           </div>
           <div class="stat-box">
             <div class="stat-val">0 外部依赖</div>
@@ -359,29 +359,29 @@
       <div class="card">
         <div class="section-head">
           <div>
-            <h2>v1.13.0 诚实验证矩阵与能力边界</h2>
-            <p>严格依据 <code>README.md</code>、<code>CHANGELOG.md</code> 与 <code>docs/releases/v1.13.0.md</code> 披露已测与未测项，不夸大覆盖范围。</p>
+            <h2>v1.13.1 诚实验证矩阵与能力边界</h2>
+            <p>依据 <code>README.md</code>、<code>CHANGELOG.md</code> 与 <code>docs/releases/v1.13.1.md</code> 披露已测与未测项；没有实际跑过或没有记录可核对的，一律写未验证。</p>
           </div>
-          <span class="badge badge-accent">发布版本 v1.13.0</span>
+          <span class="badge badge-accent">发布版本 v1.13.1</span>
         </div>
 
         <div class="grid-2" style="margin-bottom:16px;">
           <div class="callout callout-ok">
-            <strong>已实际验证的内容（GitHub Actions Linux + Windows CI 与本地 Windows 11）</strong>
+            <strong>已实际验证的内容（v1.13.1：Linux 本地；v1.13.0：GitHub Actions 记录）</strong>
             <ul class="detail-list" style="margin-top:8px;">
-              <li><strong>主套件 53 项（Ubuntu 全过 / Windows 52 通过）</strong>：Ubuntu Python 3.10 / 3.12 / 3.13 全过 53 项（0 跳过）；Windows CI（<code>cp1252</code>）与 Windows 11 本地通过 52 项（按设计跳过 1 项 <code>needs /dev/full</code>）。</li>
-              <li><strong>图执行器 56 项（Ubuntu 全过 / Windows 43 通过）</strong>：Ubuntu 全过 56 项（0 跳过）；Windows CI 与本地通过 43 项（按设计跳过 13 项 POSIX shell 剧本），含跨平台 Claude/Codex 模拟、<code>[1m]</code> 后缀、<code>.bat/.cmd</code> 拒绝、预算/超时子进程树清理、审批审计与 GBK/<code>cp1252</code> UTF-8 回归。</li>
-              <li><strong>演示与跨版本库兼容</strong>：<code>demo.py</code> 在 Ubuntu、Windows CI 及本地通过；<code>PRAGMA user_version = 1</code> 保持与 v0.1.9 及更早运行库的向后兼容。</li>
-              <li><strong>模块化与链接校验</strong>：26 个 Agent Skills 0.6.19 模块链接全数有效（15 个模块带 20 份共享资料副本），9 个 <code>.sh</code> 保留可执行权限位。</li>
+              <li><strong>主套件 53 项</strong>：v1.13.1 在 Linux 本地（Python 3.13）全过 53 项（0 跳过）。v1.13.0 的 GitHub Actions 四个作业（Ubuntu Python 3.10 / 3.12 / 3.13、Windows Server 2025 Python 3.12）均成功；照那一版的记录，Windows 通过 52 项，按设计跳过 1 项 <code>needs /dev/full</code>。</li>
+              <li><strong>图执行器 80 项</strong>：v1.13.1 在 Linux 本地全过 80 项（0 跳过），其中 24 项是这一版新增的（预算漏算、中断收尾、Codex 工作目录、适配器调用约定、跨模型声明）。v1.13.0 当时是 56 项；照那一版的记录，Ubuntu 全过，Windows 通过 43 项，按设计跳过 13 项 POSIX shell 剧本。</li>
+              <li><strong>演示与跨版本库兼容</strong>：<code>demo.py</code> 在 v1.13.1 的 Linux 本地跑通；<code>PRAGMA user_version = 1</code> 不变，继续读 v0.1.9 及更早建出的运行库。</li>
+              <li><strong>模块化与链接校验</strong>：<code>references/methods.md</code> 的 26 个 Agent Skills 0.6.19 模块链接在 v1.13.1 逐条核对存在（15 个模块带 20 份共享资料副本），9 个 <code>.sh</code> 在 git 里保留可执行权限位。</li>
             </ul>
           </div>
           <div class="callout callout-warn">
             <strong>尚未验证的内容与明确边界</strong>
             <ul class="detail-list" style="margin-top:8px;">
-              <li><strong>真实模型调用未验证</strong>：尚未对真实付费 <code>claude</code> CLI 或真实 <code>codex</code> CLI 执行端到端审稿验证（均为本地模拟 CLI 验证）。</li>
-              <li><strong>macOS 环境未实测</strong>：已通过 Ubuntu（Python 3.10 / 3.12 / 3.13）与 Windows（Server 2025 / Windows 11）CI 与本地实测，macOS 尚未验证。</li>
+              <li><strong>真实模型调用未验证</strong>：尚未对真实付费 <code>claude</code> CLI 或真实 <code>codex</code> CLI 执行端到端审稿验证（均为本地模拟 CLI 验证）；真实 Codex CLI 在只读沙箱里能读到哪些本机文件也未验证。</li>
+              <li><strong>Windows 与 macOS 未验证</strong>：v1.13.1 的改动没有在 Windows 或 macOS 上运行，写这页时这一版也还没有 GitHub Actions 结果。v1.13.0 写过的“Windows 11 本地”结果，仓库和 CI 里没有可核对的记录，是那一版自己报的，未复核。</li>
               <li><strong>前后交付质量差异未验证</strong>：采用 BJM 前后对实际写作或工程产出的质量提升尚未做实证对照，需以具体项目的对照试验为准。</li>
-              <li><strong>独立性与脚本边界</strong>：测试整理未经过第三方人类独立审计；<code>vendor/</code> 下附带脚本一律未运行。</li>
+              <li><strong>独立性与脚本边界</strong>：v1.13.1 的改动、测试和复核都由 AI 模型的实例完成，复核用的是和改动作者同一个模型的新实例，不是独立第三方评审，也没有第三方人工审计。v1.13.0 的页面删掉了这类披露，这一版恢复。<code>vendor/</code> 下附带脚本一律未运行。</li>
             </ul>
           </div>
         </div>
@@ -398,18 +398,23 @@
             <tbody>
               <tr>
                 <td>工作流、盲评与收票测试（<code>tests/</code>）</td>
-                <td><span class="badge badge-ok">Ubuntu 53/53 · Win 52/53</span></td>
-                <td>Ubuntu Python 3.10 / 3.12 / 3.13 全过；Windows CI（<code>cp1252</code>）与 Windows 11 本地按设计跳过 1 项 POSIX <code>/dev/full</code> 测试</td>
+                <td><span class="badge badge-ok">Linux 本地 53/53</span></td>
+                <td>v1.13.1 在 Linux 本地（Python 3.13）全过；Windows 上这一版未验证（v1.13.0 的 CI 记录为 Windows 52/53，按设计跳过 1 项 POSIX <code>/dev/full</code> 测试）</td>
               </tr>
               <tr>
                 <td>图执行器回归测试（<code>graph-runtime/tests/</code>）</td>
-                <td><span class="badge badge-ok">Ubuntu 56/56 · Win 43/56</span></td>
-                <td>Ubuntu 全过 56 项；Windows CI 与本地覆盖 <code>codex-review</code>、跨平台模拟、预算/超时清理、审批审计与 GBK/<code>cp1252</code> UTF-8 输出（跳过 13 项 POSIX shell 剧本）</td>
+                <td><span class="badge badge-ok">Linux 本地 80/80</span></td>
+                <td>v1.13.1 在 Linux 本地全过 80 项，含 <code>codex-review</code>、预算记账、中断收尾、审批审计与 UTF-8 输出；新增的 24 项在 Windows 上未验证（v1.13.0 的 CI 记录为 Ubuntu 56/56、Windows 43/56）</td>
               </tr>
               <tr>
                 <td>Claude / Codex 并行审稿接入</td>
                 <td><span class="badge badge-warn">仅模拟 CLI 验证</span></td>
-                <td>使用本地模拟 CLI 测试参数、只读沙箱、子进程树终止与审批联动；未调用真实付费 CLI</td>
+                <td>使用本地模拟 CLI 测试参数、启动目录、子进程树终止与审批联动；未调用真实付费 CLI，真实 Codex 沙箱的读取范围未验证</td>
+              </tr>
+              <tr>
+                <td>“跨模型”是否成立</td>
+                <td><span class="badge badge-warn">只核对请求的名字</span></td>
+                <td>节点写了 <code>cross_model_against</code> 时，按名字拒绝同族的审稿模型；实际答复的模型，Codex 一侧记为未知，执行器不保证两份报告出自不同模型</td>
               </tr>
               <tr>
                 <td>真实模型调用与前后质量对比</td>
@@ -417,9 +422,14 @@
                 <td>BJM 协议本身不保证模型必然守约；实际提质效果须按 §11.8 在具体项目做对照验证</td>
               </tr>
               <tr>
-                <td>macOS 运行环境（Linux 已全过）</td>
-                <td><span class="badge badge-neutral">仅 macOS 未测</span></td>
-                <td>GitHub Actions <code>.github/workflows/tests.yml</code> 已通过 Ubuntu 3 档版本与 Windows Server 实跑；macOS 暂未实测</td>
+                <td>Windows 与 macOS 运行环境</td>
+                <td><span class="badge badge-neutral">本版未验证</span></td>
+                <td>v1.13.0 的 GitHub Actions <code>.github/workflows/tests.yml</code> 在 Ubuntu 3 档版本与 Windows Server 上四个作业均成功；v1.13.1 的改动只在 Linux 本地跑过，macOS 从未实测</td>
+              </tr>
+              <tr>
+                <td>测试与复核的独立性</td>
+                <td><span class="badge badge-warn">同模型复核</span></td>
+                <td>v1.13.1 的测试和复核由和改动作者同一个 AI 模型的实例完成，不是独立第三方评审</td>
               </tr>
             </tbody>
           </table>
@@ -482,14 +492,14 @@ python3 -B -m unittest discover -s graph-runtime/tests -v</pre>
             <h2>下载与核心文档入口</h2>
             <p>所有文档与发布包均可在 GitHub 仓库或 Releases 获取；MIT 开源许可，可自由随项目携带。</p>
           </div>
-          <a class="btn btn-primary" href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/releases" target="_blank" rel="noopener">前往 GitHub Releases (v1.13.0)</a>
+          <a class="btn btn-primary" href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/releases" target="_blank" rel="noopener">前往 GitHub Releases (v1.13.1)</a>
         </div>
 
         <div class="grid-3">
           <a class="entry-link-card" href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/releases" target="_blank" rel="noopener">
             <span class="badge badge-accent" style="align-self:flex-start;">Releases</span>
-            <span class="entry-link-title">完整发布包与说明（v1.13.0）</span>
-            <span class="entry-link-desc">在 Releases 页面按需获取各版本归档包（含协议、核验脚本、图执行器 v0.2.0、26 个 Agent Skills 0.6.19 模块与离线展示台）。</span>
+            <span class="entry-link-title">完整发布包与说明（v1.13.1）</span>
+            <span class="entry-link-desc">在 Releases 页面按需获取各版本归档包（含协议、核验脚本、图执行器 v0.2.1、26 个 Agent Skills 0.6.19 模块与离线展示台）。</span>
           </a>
           <a class="entry-link-card" href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/blob/main/SKILL.md" target="_blank" rel="noopener">
             <span class="badge" style="align-self:flex-start;">单文件入口</span>
@@ -502,9 +512,9 @@ python3 -B -m unittest discover -s graph-runtime/tests -v</pre>
             <span class="entry-link-desc">BJM v3.2 与宪法 BJM-AIC-1.3 全文：§0.3 状态表、§5 交接与路由、§7 失败六分法、§9.7 恢复与 §11 宪法。</span>
           </a>
           <a class="entry-link-card" href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/blob/main/graph-runtime/README.md" target="_blank" rel="noopener">
-            <span class="badge" style="align-self:flex-start;">图执行器 v0.2.0</span>
+            <span class="badge" style="align-self:flex-start;">图执行器 v0.2.1</span>
             <span class="entry-link-title">graph-runtime/README.md</span>
-            <span class="entry-link-desc">SQLite 并行调度、Claude Code + Codex CLI 跨模型只读联审、费用/超时子进程树护栏、审批审计与 Windows UTF-8 支持。</span>
+            <span class="entry-link-desc">SQLite 并行调度、Claude Code + Codex CLI 只读审稿节点、预算与超时护栏及其管不到的范围、审批审计与 Windows UTF-8 支持。</span>
           </a>
           <a class="entry-link-card" href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/blob/main/THIRD-PARTY-NOTICES.md" target="_blank" rel="noopener">
             <span class="badge" style="align-self:flex-start;">许可与溯源</span>
@@ -537,7 +547,7 @@ python3 -B -m unittest discover -s graph-runtime/tests -v</pre>
 
   <footer class="footer">
     <div>
-      <strong>BJM 通用迁移包 v1.13.0</strong> · BJM v3.2 / AIC-1.3 · MIT License · Copyright (c) 2026 Celeste
+      <strong>BJM 通用迁移包 v1.13.1</strong> · BJM v3.2 / AIC-1.3 · MIT License · Copyright (c) 2026 Celeste
     </div>
     <div style="display:flex; gap:14px; flex-wrap:wrap;">
       <a href="https://github.com/rumpelpalmour757-lgtm/bjm-portable" target="_blank" rel="noopener">GitHub 首页</a>

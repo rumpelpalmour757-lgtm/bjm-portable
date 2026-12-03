@@ -2,7 +2,35 @@
 
 日期按台北时间（UTC+8）记。
 
+## v1.13.1
+
+2026-12-03 整理。对 v1.13.0 的更正版：复核 v1.13.0 查出的问题按项改掉，说明里核对不了的说法改成能核对的事实，或者标成未验证。除 §11.2 一处次序外，协议的规则不变；`SKILL.md` 的做法、`scripts/`、主套件 `tests/`、检查点格式不变；SQLite 表结构仍是 `PRAGMA user_version = 1`，v1.13.0 及更早建出的库照旧能读。Agent Skills 仍是 `0.6.19`，`vendor/` 下的文件没有动。图执行器改了代码，记为 `v0.2.1`。
+
+- 预算上限漏算（`graph-runtime/engine.py`、`claude_review.py`、`workflow.py`）：v1.13.0 的 `--max-cost-usd` 只统计当前状态是 `SUCCEEDED` 的节点输出里的 `cost_usd`。失败的尝试不算；`edit` 把输出清掉以后，已经花掉的也不再算；Codex 审查不报告花费，根本不计入。复核时复现过：上限 1.0，一次审查花掉 1.0 后改稿重跑，同一上限下又派发了一次；上限 0.01，失败后 `retry` 再 `run`，连着派发了 8 次付费调用，一条 `BUDGET_REACHED` 都没有。现在改成按节点的每一次尝试把花费记在事件里（`cost_usd`、`cost_source`），累计从事件算，`edit`、`retry`、续跑都不会把它清零；旧库里只存在节点输出里的花费照旧计入。Claude 审查的报告被拒收或 CLI 失败退出时，只要 CLI 的 JSON 里仍带着 `total_cost_usd`，这笔也记。自定义处理函数可以在返回值里带 `cost_usd`，或者在抛出的异常上设 `cost_usd` 属性。
+- Codex 审查和预算：Codex CLI 不报告花费，执行器不替它编一个数。`run` 新加 `--call-cost-estimate-usd USD`：Claude / Codex 审查节点每一次没有报告花费的尝试（每一次 Codex 审查，以及超时、被取消、被打断后恢复的尝试）按这个估算数记一笔，事件里标 `cost_source: "estimate"`。轮得到 Codex 审查节点、给了 `--max-cost-usd` 却没给估算数时，`run` 在任何分支开跑以前报错退出，不再假装限得住。这个选项必须和 `--max-cost-usd` 一起用，开库以前检查。预算管什么、管不到什么，写在 `graph-runtime/README.md` 的“预算上限”一条里：估算数不是账单；没给估算数时超时或被取消的 Claude 调用不计入；调度进程被强行杀掉后还在跑的调用不计入；已派发的调用不打断，所以累计可能超过上限。
+- `examples/cross_model_review.json` 补上 `retry_on_interrupt: false`：v1.13.0 的说明写着示例设了这一项、被打断的付费调用不会自动重发，但这份示例的两个审查节点都没有设，调度进程被杀后下次 `run` 会不经确认把两次付费调用重发一遍。现在两个节点都设了，并加了测试。说明里描述这份示例的几段原来是照旧示例 `claude_review.json` 写的（“分别检查对白和人物感知”、每个节点都是 `claude-review`、补跑只写 `run --claude`），改成和文件一致。
+- Ctrl-C / `SIGTERM` 后丢结果（`engine.py`）：v1.13.0 收到中断后最多等 5 秒就写 `RUN_INTERRUPTED` 退出，没等到的处理函数其实仍会跑完（线程池退出时要等它们），结果却不记，节点留在 `RUNNING`；下次 `run` 把不可重试的节点记成 `UNCERTAIN`，可重试的再执行一遍。v1.13.0 的版本记录和说明里“不遗留 `RUNNING` 状态”的说法对这种情形不成立。现在中断以后等已经启动的处理函数返回，把结果照常记下，再写 `RUN_INTERRUPTED`，退出码仍是 130。进程被强行杀掉时仍然来不及收尾，这一点没有变，说明里写明了。
+- 被打断的付费调用记成 `UNCERTAIN`：说明一直写的是设了 `retry_on_interrupt: false` 的节点被打断后进入 `UNCERTAIN`、`edit` 会被拦住。v1.13.0 加了取消以后，Ctrl-C、`SIGTERM` 和 `--run-timeout` 到时把这样的节点记成了 `FAILED`，`edit` 拦不住，改稿后会不经 `retry` 重发。现在这三种情形和调度进程被杀一样，按 `retry_on_interrupt` 记：设了 `false` 的记 `UNCERTAIN`，没设的可重试节点仍记 `FAILED`。没有被打断的普通失败不受影响。
+- `codex-review` 的工作目录（`reviewers.py`）：v1.13.0 在运行 `workflow.py` 的当前目录里启动 Codex CLI，Claude 适配器则一直在临时目录里启动。现在 Codex 也在新建的临时目录里启动，目录里只有输出格式文件。说明里写明了发给 Codex 的是什么（标准输入里的审查规则、节点 ID、`focus` 和候选稿）。真实的 Codex CLI 在 `read-only` 沙箱里还能不能按绝对路径读到别处的文件，**未验证**，说明里照实写了，没有把换目录说成隔离完成。
+- “跨模型”的核对和记录（`reviewers.py`、`claude_review.py`）：v1.13.0 把两种审查节点放在一张图里就叫跨模型，执行器既不核对，也不记实际模型。现在两种报告都记 `reviewer_adapter`、`model_requested`、`models_reported` 和 `model_actual`；Codex 适配器读不到实际模型，`model_actual` 记 `unknown`，不按请求的名字去猜。审查节点可以写 `cross_model_against`（写稿模型的名字），写了以后 `init` 和 `run` 拒绝没写 `model` 的、以及和它同族的审稿模型。这道核对只比较请求里的名字，看不到 CLI 实际用了哪个模型，也认不出名字不同但出自同一家的模型，说明里照实写了。示例的 Codex 节点加了 `"cross_model_against": "sonnet"`。
+- 自定义审查适配器的调用（`workflow.py`）：`runner_fn(node, dependencies)` 这种两个参数的写法再接 `cancel_event` 时，v1.13.0 会按三个参数去调，报 `TypeError`。已改，并把调用约定写进了 `register_reviewer` 的说明和 `graph-runtime/README.md`。
+- 子进程残留（`reviewers.py`）：交给 CLI 的文字不能编码成 UTF-8 时，v1.13.0 是先启动进程再编码，报错后进程留在那里等输入。现在先编码再启动。经 `workflow.py` 走不到这条路（`init` 和引擎先拦住了），影响的是直接调用 `run_subprocess_cancellable` 的程序。
+- 说明里两处和代码不符的话：`graph-runtime/README.md` 原来说 Codex “复用与 Claude 相同的反提示注入边界提示”，其实两份提示是各写各的，对稿件里冲着审稿者说的话，Claude 的提示要求列成结论，Codex 的提示要求忽略；改成照实写。两边相同的只有引句核对。
+- `THIRD-PARTY-NOTICES.md`：标着“标签源码 ZIP 的 SHA-256”的那一行，v1.13.0 留的还是 0.6.18 那份 ZIP 的值（`d6bade14…`）和提交（`e997ac5b…`），包里已经没有那份文件。对着 `vendor/agent-skills-0.6.19.zip` 重新算过：676,568 字节，SHA-256 `8a687867ba65310d04c9baab059d716c152df9662f31cad99dcc61ca3fd8c297`，ZIP 注释里记的提交是 `57d90c8b288b6d87787e6451f24af6e095ef4488`，改成这两个值。附注标签对象 `530af0b4…` 和“与 GitHub 官方源码归档逐字节相同”照 v1.13.0 的记录保留，这一版没有联网重核，文件里写明了。
+- 协议 §11.2（`references/bjm-v3.2.md`）：`BJM-AIC-1.3` 说和 `rule-conflict-constitution` v1.1 对齐，但把 `must` / `should` 写在第 3 步里，排在“具体规则优先于通则”之后；v1.1 是先分强弱、再走五步，第 3 步只用在两条必须之间，更具体的建议也要让位给通用的必须。照 1.3 原来的写法，同一情形会判给更具体的建议。现改成和 v1.1 一样的次序。版本号仍是 `BJM-AIC-1.3`，§11 开头记了这处更正。
+- 展示台和说明里的披露：v1.13.0 把展示台上“测试与复核由同一模型的新实例完成，非第三方独立评审”那一句换成了“未经过第三方人类独立审计”，少了是谁做的测试和复核。现在 `docs/index.html` 和 `README.md` 写明：这一版的改动、测试和复核都由 AI 模型的实例完成，复核用的是和改动作者同一个模型的新实例，不是独立第三方评审。
+- 核对不了的说法：v1.13.0 在 `README.md`、`graph-runtime/README.md`、`docs/index.html`、版本记录和发布说明里都写了“Windows 11 本地（Python 3.12.10）”的测试结果，仓库和 CI 里没有任何可核对的记录。现行的几份说明改成只引 GitHub Actions 的记录，并注明那组 Windows 11 结果是 v1.13.0 自己报的，未复核；下面 v1.13.0 一节和 `docs/releases/v1.13.0.md` 是历史记录，正文不改，各加了一段更正说明。`README.md` 末尾“历次由 Claude 协助整理与合并”一句，读起来像每一版都是同一个工具做的，改成不点名的说法。
+- 版本号：`README.md`、`SKILL.md`、`graph-runtime/README.md`、`docs/index.html`、`docs/app.js` 和首页的版本、测试数、下载按钮三个 SVG 改成 v1.13.1 / 图执行器 v0.2.1 / 53 + 80 项，新增 [docs/releases/v1.13.1.md](docs/releases/v1.13.1.md)。发布工作流按填入的标签找 `docs/releases/<标签>.md`，这一版没有运行它。
+- 用起来会不一样的地方：有 Codex 审查节点时，只给 `--max-cost-usd` 不给 `--call-cost-estimate-usd` 现在会报错；设了 `retry_on_interrupt: false` 的节点被 Ctrl-C 或 `--run-timeout` 打断后是 `UNCERTAIN`，要先 `retry` 才能继续；Ctrl-C 以后进程要等已经启动的处理函数返回才退出；命令序列形式的 Codex 命令里，除程序本身以外的相对路径不再相对当前目录；审查报告多了 `reviewer_adapter`、`model_actual` 等字段，`SUCCEEDED` 等事件多了 `cost_usd`、`cost_source`。
+- 测试与验证：
+  - 这次实际跑的：Linux 本地，Python 3.13，`python3 -B -m unittest discover -s tests` 53 项全过，`python3 -B -m unittest discover -s graph-runtime/tests` 80 项全过（原有 56 项加新增的 `test_v021_fixes.py` 24 项），0 跳过；`graph-runtime/demo.py` 和 `scripts/workflow.py route --intent create --domain creative` 跑通；`node --check docs/app.js` 通过；`references/methods.md` 的 26 个模块链接逐条核对存在。新增的 24 项放到 v1.13.0 的代码上跑，19 项不过。Claude Code 和 Codex CLI 都用本地模拟程序。
+  - v1.13.0 的 GitHub Actions：这次用接口查过，提交 `9ee4633`（run `47089735298`）和 `54c602f`（run `47091038322`）上 Ubuntu Python 3.10 / 3.12 / 3.13 与 Windows Python 3.12 四个作业的结论都是成功。各作业跑了多少项、跳过多少项，这次没有读日志，照 v1.13.0 的记录。
+  - 未验证：这一版在 GitHub Actions 上的结果（写这段时还没有推送）；Windows 和 macOS，新增的测试里有一项只在 POSIX 上跑；真实付费的 Claude Code 与 Codex CLI 调用；真实 Codex CLI 在只读沙箱里的读取范围；Claude CLI 报的花费和实际账单是否一致；上游 0.6.19 的标签对象和官方源码归档；采用 BJM 前后的实际质量对照。`vendor/` 下的脚本没有运行。
+  - 独立性：这一版的改动、测试和复核都由 AI 模型的实例完成，复核用的是和改动作者同一个模型的新实例，不是独立第三方评审。
+
 ## v1.13.0
+
+> 更正（v1.13.1）：这一节是 v1.13.0 当时的记录，正文没有改。其中几处后来查明不对或核对不了，以上面 v1.13.1 一节为准：“不遗留 `RUNNING` 状态”对超过 5 秒才结束的处理函数不成立；`--max-cost-usd` 的“累计花费”不含失败的尝试、`edit` 之前的花费和 Codex 审查；`THIRD-PARTY-NOTICES.md` 里 ZIP 的 SHA-256 一行当时没有换成 0.6.19 的值；§11.2 的 `must` / `should` 次序和 `rule-conflict-constitution` v1.1 不一致；“Windows 11 本地（Python 3.12.10）”的结果在仓库和 CI 里没有可核对的记录，是这一版自己报的，未复核。
 
 2026-12-03。升级至规则宪法 **BJM-AIC-1.3**、官方标签版 **Agent Skills `0.6.19`** 与 **图执行器 `v0.2.0`**（原生跨模型 Claude + Codex CLI 只读联审、费用/超时与进程树取消护栏、审批审计记录与 Windows 11 原生运行支持）。SQLite 表结构保持 `PRAGMA user_version = 1` 不变，继续向后兼容 v1.4 至 v1.12.1 建出的数据库。
 
