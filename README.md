@@ -28,7 +28,7 @@
   <a href="CHANGELOG.md"><img alt="版本 v1.13.0" src="docs/images/home/badge-version.svg" width="93" height="26"></a>
   <a href="references/bjm-v3.2.md"><img alt="协议 BJM v3.2" src="docs/images/home/badge-protocol.svg" width="111" height="26"></a>
   <a href="references/methods.md"><img alt="工程模块 26 个" src="docs/images/home/badge-modules.svg" width="113" height="26"></a>
-  <a href="#可选的本地核验"><img alt="测试 BJM 53 项（52 通过/1 跳过）、图执行器 55 项（42 通过/13 跳过）" src="docs/images/home/badge-tests.svg" width="115" height="26"></a>
+  <a href="#可选的本地核验"><img alt="测试 BJM 53 项、图执行器 56 项" src="docs/images/home/badge-tests.svg" width="115" height="26"></a>
   <a href="graph-runtime/README.md"><img alt="图执行器需要 Python 3.10+" src="docs/images/home/badge-python.svg" width="106" height="26"></a>
   <a href="LICENSE"><img alt="许可 MIT" src="docs/images/home/badge-license.svg" width="79" height="26"></a>
 </p>
@@ -102,7 +102,7 @@ python scripts/workflow.py evaluate examples/checkpoint.json
 
 想看中断后如何恢复，可用 Python 3.10 或更新版本运行 `python -B graph-runtime/demo.py`（Linux/macOS 可用 `python3`）。本地演示模拟两章联审，可以看到其中一支失败后如何补跑，以及稿件变化后旧审批如何失效。图执行器 `v0.2.0` 起除 Claude Code（`--claude`）外还支持 Codex CLI（`--codex`）跨模型只读联审、预算（`--max-cost-usd`）与运行超时/信号清理护栏（`--run-timeout` / `SIGINT` / `SIGTERM`），以及 `approve`/`reject` 审核者与理由记录。[图执行器 v0.2.0 用法](graph-runtime/README.md)
 
-v1.13.0（协议宪法 `BJM-AIC-1.3` / 内置 Agent Skills `0.6.19` / 图执行器 `v0.2.0`）已在 **Windows 11（Python 3.12.10）** 实跑验证：主套件 53 项通过 52 项（1 项因 POSIX `/dev/full` 跳过），图执行器 55 项通过 42 项（13 项因原 POSIX shell 模拟剧本跳过），连续 5 次运行 `graph-runtime/demo.py` 全部通过，Claude Code 与 Codex CLI 接入均使用本地模拟 CLI 测试。上一版 v1.12.1 另在 Linux（Python 3.11 / 3.12 / 3.13）通过主套件 53 项与图执行器 41 项。**真实付费模型调用、macOS、新一轮 Linux CI（已配置 `.github/workflows/tests.yml`），以及采用 BJM 前后的交付质量差异尚未验证。**[版本与验证记录](CHANGELOG.md)
+v1.13.0（协议宪法 `BJM-AIC-1.3` / 内置 Agent Skills `0.6.19` / 图执行器 `v0.2.0`）已在 **GitHub Actions CI（[BJM Tests 运行记录](https://github.com/rumpelpalmour757-lgtm/bjm-portable/actions/runs/47089735298)）** 与本地全面通过：Ubuntu（Python 3.10 / 3.12 / 3.13）通过全部 53 项主套件、56 项图执行器测试及 `demo.py`（0 跳过）；Windows Server 2025（Python 3.12、`cp1252` 环境）与 Windows 11 本地（Python 3.12.10）通过 52/53 项主套件（1 项因 `/dev/full` 跳过）、43/56 项图执行器测试（13 项因原 POSIX shell 剧本跳过，含新增 15 项跨平台审查与编码回归全过）及 `demo.py`，Claude Code 与 Codex CLI 接入均使用本地模拟 CLI 测试。**真实付费模型调用、macOS，以及采用 BJM 前后的交付质量差异尚未验证。**[版本与验证记录](CHANGELOG.md)
 
 <a name="和另外两个仓库的关系"></a>
 <a name="获取和许可"></a>

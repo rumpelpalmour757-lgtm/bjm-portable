@@ -367,11 +367,11 @@
 
         <div class="grid-2" style="margin-bottom:16px;">
           <div class="callout callout-ok">
-            <strong>已实际验证的内容（Windows 11 Python 3.12.10 与历史 Linux 回归）</strong>
+            <strong>已实际验证的内容（GitHub Actions Linux + Windows CI 与本地 Windows 11）</strong>
             <ul class="detail-list" style="margin-top:8px;">
-              <li><strong>主套件 53 项通过 52 项</strong>（Windows 按设计跳过 1 项 <code>needs /dev/full</code>）：BJM 工作流核验 36 项 + 匿名对照材料 12 项 + 收票脚本 5 项（<code>tests/</code>）；历史 v1.12.1 曾在 Linux 上通过全部 53 项。</li>
-              <li><strong>图执行器 55 项通过 42 项</strong>（Windows 按设计跳过 13 项 POSIX shell 模拟剧本）：含原有 41 项回归与新增 14 项跨平台审查（Claude/Codex 模拟 CLI、<code>[1m]</code> 后缀、<code>.bat/.cmd</code> 拒绝）、预算/超时子进程树清理、审批审计与 Windows GBK/UTF-8 测试（<code>graph-runtime/tests/</code>）。</li>
-              <li><strong>演示与跨版本库兼容</strong>：<code>demo.py</code> 连续运行 5 次通过；<code>PRAGMA user_version = 1</code> 保持与 v0.1.9 及更早运行库的向后兼容。</li>
+              <li><strong>主套件 53 项（Ubuntu 全过 / Windows 52 通过）</strong>：Ubuntu Python 3.10 / 3.12 / 3.13 全过 53 项（0 跳过）；Windows CI（<code>cp1252</code>）与 Windows 11 本地通过 52 项（按设计跳过 1 项 <code>needs /dev/full</code>）。</li>
+              <li><strong>图执行器 56 项（Ubuntu 全过 / Windows 43 通过）</strong>：Ubuntu 全过 56 项（0 跳过）；Windows CI 与本地通过 43 项（按设计跳过 13 项 POSIX shell 剧本），含跨平台 Claude/Codex 模拟、<code>[1m]</code> 后缀、<code>.bat/.cmd</code> 拒绝、预算/超时子进程树清理、审批审计与 GBK/<code>cp1252</code> UTF-8 回归。</li>
+              <li><strong>演示与跨版本库兼容</strong>：<code>demo.py</code> 在 Ubuntu、Windows CI 及本地通过；<code>PRAGMA user_version = 1</code> 保持与 v0.1.9 及更早运行库的向后兼容。</li>
               <li><strong>模块化与链接校验</strong>：26 个 Agent Skills 0.6.19 模块链接全数有效（15 个模块带 20 份共享资料副本），9 个 <code>.sh</code> 保留可执行权限位。</li>
             </ul>
           </div>
@@ -379,7 +379,7 @@
             <strong>尚未验证的内容与明确边界</strong>
             <ul class="detail-list" style="margin-top:8px;">
               <li><strong>真实模型调用未验证</strong>：尚未对真实付费 <code>claude</code> CLI 或真实 <code>codex</code> CLI 执行端到端审稿验证（均为本地模拟 CLI 验证）。</li>
-              <li><strong>跨系统新一轮实测边界</strong>：本轮实跑环境为 Windows 11（Python 3.12.10）；macOS 与 v1.13.0 的 Linux CI（Push 后触发 <code>tests.yml</code>）尚未取得实测回执。</li>
+              <li><strong>macOS 环境未实测</strong>：已通过 Ubuntu（Python 3.10 / 3.12 / 3.13）与 Windows（Server 2025 / Windows 11）CI 与本地实测，macOS 尚未验证。</li>
               <li><strong>前后交付质量差异未验证</strong>：采用 BJM 前后对实际写作或工程产出的质量提升尚未做实证对照，需以具体项目的对照试验为准。</li>
               <li><strong>独立性与脚本边界</strong>：测试整理未经过第三方人类独立审计；<code>vendor/</code> 下附带脚本一律未运行。</li>
             </ul>
@@ -398,13 +398,13 @@
             <tbody>
               <tr>
                 <td>工作流、盲评与收票测试（<code>tests/</code>）</td>
-                <td><span class="badge badge-ok">53 项跑完（52 通过 / 1 跳过）</span></td>
-                <td>Windows 11 Python 3.12.10（按设计跳过 POSIX <code>/dev/full</code> 测试）；v1.12.1 在 Linux Python 3.11–3.13 曾全过 53 项</td>
+                <td><span class="badge badge-ok">Ubuntu 53/53 · Win 52/53</span></td>
+                <td>Ubuntu Python 3.10 / 3.12 / 3.13 全过；Windows CI（<code>cp1252</code>）与 Windows 11 本地按设计跳过 1 项 POSIX <code>/dev/full</code> 测试</td>
               </tr>
               <tr>
                 <td>图执行器回归测试（<code>graph-runtime/tests/</code>）</td>
-                <td><span class="badge badge-ok">55 项跑完（42 通过 / 13 跳过）</span></td>
-                <td>Windows 11 Python 3.12.10 涵盖 <code>codex-review</code>、跨平台 Claude/Codex 模拟、预算/超时清理、审批审计与 GBK UTF-8 输出（跳过 13 项 POSIX shell 剧本）</td>
+                <td><span class="badge badge-ok">Ubuntu 56/56 · Win 43/56</span></td>
+                <td>Ubuntu 全过 56 项；Windows CI 与本地覆盖 <code>codex-review</code>、跨平台模拟、预算/超时清理、审批审计与 GBK/<code>cp1252</code> UTF-8 输出（跳过 13 项 POSIX shell 剧本）</td>
               </tr>
               <tr>
                 <td>Claude / Codex 并行审稿接入</td>
@@ -417,9 +417,9 @@
                 <td>BJM 协议本身不保证模型必然守约；实际提质效果须按 §11.8 在具体项目做对照验证</td>
               </tr>
               <tr>
-                <td>macOS 与新一轮 Linux 运行</td>
-                <td><span class="badge badge-neutral">待 CI / 实测</span></td>
-                <td>已添加跨系统工作流 <code>.github/workflows/tests.yml</code>；v1.13.0 当前仅在 Windows 11 本地实跑</td>
+                <td>macOS 运行环境（Linux 已全过）</td>
+                <td><span class="badge badge-neutral">仅 macOS 未测</span></td>
+                <td>GitHub Actions <code>.github/workflows/tests.yml</code> 已通过 Ubuntu 3 档版本与 Windows Server 实跑；macOS 暂未实测</td>
               </tr>
             </tbody>
           </table>

@@ -4,7 +4,7 @@
 
 ## 快速运行
 
-本模块单独解压时，从模块根目录运行。它随 BJM 迁移包分发时，下面的逐条命令从 `bjm-portable/graph-runtime/` 目录运行（Linux/macOS 可用 `python3`，Windows 可用 `python`）。需要 Python 3.10 或更新版本。`v0.2.0` 这次已在 **Windows 11（Python 3.12.10）** 实跑验证（55 项图执行器测试跑完，42 项通过，13 项按设计跳过原 POSIX shell 模拟剧本；`demo.py` 连续跑 5 次均通过），上一版 `v0.1.9` 曾在 Linux（Python 3.11、3.12、3.13）通过 41 项。`v0.2.0` 的新一轮 Linux CI（见根目录 `.github/workflows/tests.yml`）与 macOS 尚未实测，SQLite 数据库表结构保持 `PRAGMA user_version = 1` 不变，继续兼容 v0.1.9 及更早建出的运行库。
+本模块单独解压时，从模块根目录运行。它随 BJM 迁移包分发时，下面的逐条命令从 `bjm-portable/graph-runtime/` 目录运行（Linux/macOS 可用 `python3`，Windows 可用 `python`）。需要 Python 3.10 或更新版本。`v0.2.0` 已在 **GitHub Actions CI**（Ubuntu Python 3.10 / 3.12 / 3.13：56 项全过、0 跳过；Windows Server 2025 Python 3.12 `cp1252` 环境：43 通过、13 按设计跳过原 POSIX shell 剧本）与 **Windows 11 本地（Python 3.12.10）** 实跑验证（43/56 项通过，`demo.py` 连续跑通），macOS 尚未实测；SQLite 数据库表结构保持 `PRAGMA user_version = 1` 不变，继续兼容 v0.1.9 及更早建出的运行库。
 
 ```bash
 python3 demo.py

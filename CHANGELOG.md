@@ -15,15 +15,14 @@
   - 新增共享审查内核与可注册适配层 [graph-runtime/reviewers.py](graph-runtime/reviewers.py)（`register_reviewer` / `get_reviewer`）及原生 **Codex CLI 只读结构化审查器** `codex-review`（`codex exec --sandbox read-only --ephemeral --output-schema ... --output-last-message ...`，支持可选 `reasoning_effort`），并新增跨模型联审示例 [graph-runtime/examples/cross_model_review.json](graph-runtime/examples/cross_model_review.json)。
   - `claude_review.py` 支持可选 `[1m]` 长上下文模型后缀、可选 `timeout_seconds` 参数、从回传 JSON 提取可选 `cost_usd` 与 `duration_ms`，并保留 stderr 终端透传；`run_subprocess_cancellable` 配合 POSIX `killpg` 与 Windows `taskkill /PID ... /T /F` 彻底回收超时或被取消的子进程树，同时对 Windows `.bat`/`.cmd` 批处理包装明确拒绝启动。
   - `engine.py` 与 `workflow.py` 在 `run` 新增 `--codex`、`--codex-workers`、`--max-cost-usd`（含跨续跑累计花费，触顶记录 `BUDGET_REACHED`）与 `--run-timeout`（触顶记录 `RUN_TIMEOUT`），支持 `SIGINT`/`SIGTERM` 有序收尾（写入 `RUN_INTERRUPTED`，不遗留 `RUNNING` 状态，退出码 130）；在 `approve` 新增可选 `--by` / `--note`，在 `reject` 新增可选 `--reason` / `--by`（须位于 `--` 之前，未提供可选项时错误文字与事件字段和 v0.1.9 逐字节一致）。
-  - 为 `graph-runtime/workflow.py`、`scripts/workflow.py` 与 `scripts/check_review_votes.py` 增加 Windows 控制台 UTF-8 输出重配。
+  - 为 `graph-runtime/workflow.py`、`graph-runtime/demo.py`、`scripts/workflow.py` 与 `scripts/check_review_votes.py` 增加控制台 UTF-8 输出重配，并加固测试子进程编码与工作流动作版本（`actions/checkout@v7`、`actions/setup-python@v7`），确保英文 Windows（`cp1252`）与中文 Windows（`gbk`）均稳定输出 UTF-8。
 - **展示台与 CI 同步**：
-  - 新增 [.github/workflows/tests.yml](.github/workflows/tests.yml) 覆盖 Ubuntu（Python 3.10 / 3.12 / 3.13）与 Windows（Python 3.12）双套单测、演示与路由检查。
+  - 新增 [.github/workflows/tests.yml](.github/workflows/tests.yml) 覆盖 Ubuntu（Python 3.10 / 3.12 / 3.13）与 Windows（Python 3.12）双套单测、演示与路由检查；同步更新 [release.yml](.github/workflows/release.yml) 至 `actions/checkout@v7`。
   - 更新 `README.md`、`SKILL.md`、`THIRD-PARTY-NOTICES.md`、`graph-runtime/README.md`、`docs/index.html`、`docs/app.js`、首页徽章/CTA SVG 与 [docs/releases/v1.13.0.md](docs/releases/v1.13.0.md)，并将历史固定 ZIP 链接统一改为仓库 Releases 页面以免手动发布前出现 404。
-- **测试与验证（2026-12-03 · Windows 11 · Python 3.12.10）**：
-  - `python -B -m unittest discover -s tests -v`：53 项运行，52 通过，1 项按设计跳过（`needs /dev/full`）。
-  - `python -B -m unittest discover -s graph-runtime/tests -v`：55 项运行，42 通过（含新增 [tests/test_v020_features.py](graph-runtime/tests/test_v020_features.py) 与跨平台 Claude 审查测试），13 项按设计跳过（原 POSIX Shell 模拟剧本）。
-  - `python -B graph-runtime/demo.py` 连续运行 5 次全部通过（22 条事件）；`node --check docs/app.js` 与 `scripts/workflow.py route` 通过。
-  - **未验证**：真实付费 Claude Code 与 Codex CLI 调用（均由本地模拟程序测试）、macOS、新一轮 Linux CI 实跑结果（需 push 后触发）、以及采用 BJM 前后的实际质量对照。
+- **测试与验证（2026-12-03 · GitHub Actions CI + Windows 11 本地）**：
+  - **GitHub Actions CI（run `47089735298`）**：Ubuntu（Python 3.10 / 3.12 / 3.13）全部通过 `tests/` 53 项（53/53）、`graph-runtime/tests/` 56 项（56/56，0 跳过）、`graph-runtime/demo.py` 与 `scripts/workflow.py route`；Windows Server 2025（Python 3.12，`cp1252`）通过 `tests/` 52/53（1 项 `needs /dev/full` 跳过）、`graph-runtime/tests/` 43/56（13 项原 POSIX Shell 剧本跳过）、`demo.py` 与 `workflow.py route`。
+  - **Windows 11 本地（Python 3.12.10）**：在默认控制台及 `PYTHONIOENCODING=cp1252` 模拟下均通过 `tests/` 52/53、`graph-runtime/tests/` 43/56、`demo.py`、26 项 `methods.md` 链接校验与 `node --check docs/app.js`。
+  - **未验证**：真实付费 Claude Code 与 Codex CLI 调用（均由本地模拟程序测试）、macOS，以及采用 BJM 前后的实际质量对照。
 
 ## v1.12.1
 
