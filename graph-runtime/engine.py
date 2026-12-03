@@ -38,13 +38,29 @@ def _optional_label(value, field):
     return value.strip()
 
 
+def _valid_cost(cost):
+    """Return cost as a float when it is a finite nonnegative number, else None."""
+    if type(cost) in (int, float) and math.isfinite(float(cost)) and cost >= 0:
+        return float(cost)
+    return None
+
+
 def _node_cost_usd(raw_output):
     data = _decode(raw_output)
     if isinstance(data, dict):
-        cost = data.get("cost_usd")
-        if type(cost) in (int, float) and math.isfinite(float(cost)) and cost >= 0:
-            return float(cost)
+        cost = _valid_cost(data.get("cost_usd"))
+        if cost is not None:
+            return cost
     return 0.0
+
+
+def _cost_details(reported, estimate):
+    """Event fields for one attempt: the cost it reported, else the operator's estimate, else nothing."""
+    if reported is not None:
+        return {"cost_usd": reported, "cost_source": "reported"}
+    if estimate is not None:
+        return {"cost_usd": estimate, "cost_source": "estimate"}
+    return {}
 
 
 def _accepts_cancel_event(handler):
@@ -356,30 +372,63 @@ class Engine:
             rows = db.execute(query, parameters)
             return [dict(row, details=_decode(row["details"])) for row in rows]
 
-    def _recover(self, db, run_id, nodes):
+    def _recover(self, db, run_id, nodes, estimates):
         for node_id, row in nodes.items():
             if row["status"] != "RUNNING":
                 continue
-            safe = _can_retry_interrupted(_decode(row["spec"]))
+            spec = _decode(row["spec"])
+            safe = _can_retry_interrupted(spec)
             state = "PENDING" if safe else "UNCERTAIN"
             self._update(db, run_id, node_id, status=state, error="coordinator interrupted")
-            self._event(db, run_id, node_id, "RECOVERED" if safe else "UNCERTAIN", attempt=row["attempt"])
+            # The interrupted attempt left no outcome, so only an operator estimate can be charged for it.
+            cost = _cost_details(None, estimates.get(spec["inputs"].get("operation")))
+            self._event(db, run_id, node_id, "RECOVERED" if safe else "UNCERTAIN", attempt=row["attempt"], **cost)
         db.commit()
 
-    def _record_future_outcome(self, db, run_id, future, node_id, attempt, safe):
+    def _recorded_cost(self, db, run_id):
+        """Total cost charged to this run, one amount per node attempt.
+
+        Amounts come from the event log, so they survive edit and retry. A later event for the same
+        attempt replaces an earlier one. Databases written before attempt costs were logged keep
+        counting the cost_usd stored in a succeeded node's output.
+        """
+        charges = {}
+        rows = db.execute("SELECT node_id, details FROM events WHERE run_id = ? AND node_id IS NOT NULL ORDER BY id",
+                          (run_id,))
+        for row in rows:
+            details = _decode(row["details"])
+            if isinstance(details, dict) and type(details.get("attempt")) is int:
+                cost = _valid_cost(details.get("cost_usd"))
+                if cost is not None:
+                    charges[(row["node_id"], details["attempt"])] = cost
+        for node_id, row in self._nodes(db, run_id).items():
+            if row["status"] == "SUCCEEDED" and (node_id, row["attempt"]) not in charges:
+                charges[(node_id, row["attempt"])] = _node_cost_usd(row["output"])
+        return math.fsum(charges.values())
+
+    def _record_future_outcome(self, db, run_id, future, node_id, attempt, spec, interrupted, estimate):
+        """Store one finished attempt and return the cost charged for it."""
         try:
             output = _json(future.result())
             output.encode("utf-8")
         except Exception as exc:
+            # After a run timeout or an interrupt, retry_on_interrupt decides whether the node may be
+            # edited and rerun (FAILED) or must wait for the operator (UNCERTAIN), as it does in _recover.
+            safe = _can_retry_interrupted(spec) if interrupted else spec["retry_safe"]
             state = "REJECTED" if _is_input_rejected(exc) else ("FAILED" if safe else "UNCERTAIN")
             # Adapters write InputRejected messages themselves, so they are kept to say what to fix.
             error = f"InputRejected: {exc}" if state == "REJECTED" else type(exc).__name__
+            # InputRejected promises no external effect, so no estimate is charged for it.
+            cost = _cost_details(_valid_cost(getattr(exc, "cost_usd", None)),
+                                 None if state == "REJECTED" else estimate)
             self._update(db, run_id, node_id, status=state, error=error)
-            self._event(db, run_id, node_id, state, attempt=attempt, error=error)
-            return 0.0
+            self._event(db, run_id, node_id, state, attempt=attempt, error=error, **cost)
+            return cost.get("cost_usd", 0.0)
+        data = _decode(output)
+        cost = _cost_details(_valid_cost(data.get("cost_usd")) if isinstance(data, dict) else None, estimate)
         self._update(db, run_id, node_id, status="SUCCEEDED", output=output)
-        self._event(db, run_id, node_id, "SUCCEEDED", attempt=attempt)
-        return _node_cost_usd(output)
+        self._event(db, run_id, node_id, "SUCCEEDED", attempt=attempt, **cost)
+        return cost.get("cost_usd", 0.0)
 
     def run(
         self,
@@ -392,8 +441,14 @@ class Engine:
         max_cost_usd=None,
         timeout_seconds=None,
         cancel_event=None,
+        cost_estimates=None,
     ):
-        """Dispatch tasks with an optional concurrency limit per inputs.operation."""
+        """Dispatch tasks with an optional concurrency limit per inputs.operation.
+
+        max_cost_usd stops new dispatches once the cost charged to the run reaches it. An attempt is
+        charged the cost_usd its output reports, or the cost_usd attribute of the exception it raised;
+        when it reports neither, it is charged cost_estimates[inputs.operation] if given, else nothing.
+        """
         if type(workers) is not int or workers < 1:
             raise ValueError("workers must be a positive integer")
         limits = {} if worker_limits is None else worker_limits
@@ -402,6 +457,10 @@ class Engine:
                 for name, limit in limits.items()):
             raise ValueError("operation worker limits must be positive integers")
         limits = dict(limits)
+        estimates = {} if cost_estimates is None else cost_estimates
+        if not isinstance(estimates, Mapping) or any(not isinstance(name, str) for name in estimates):
+            raise ValueError("operation cost estimates must be positive numbers")
+        estimates = {name: _positive_number(value, "operation cost estimates") for name, value in estimates.items()}
         if max_cost_usd is not None:
             max_cost_usd = _positive_number(max_cost_usd, "max_cost_usd")
         if timeout_seconds is not None:
@@ -416,12 +475,8 @@ class Engine:
             if preflight is not None:
                 queued = self._queued(nodes)
                 preflight(queued, self._runnable(nodes, queued))
-            self._recover(db, run_id, nodes)
-            cumulative_cost = sum(
-                _node_cost_usd(row["output"])
-                for row in self._nodes(db, run_id).values()
-                if row["status"] == "SUCCEEDED"
-            )
+            self._recover(db, run_id, nodes, estimates)
+            cumulative_cost = self._recorded_cost(db, run_id)
             futures = {}
             in_flight = dict.fromkeys(limits, 0)
             budget_logged = False
@@ -506,7 +561,7 @@ class Engine:
                                 if accepts_cancel
                                 else pool.submit(handler, spec, inputs)
                             )
-                            futures[future] = (node_id, attempt, spec["retry_safe"], group)
+                            futures[future] = (node_id, attempt, spec, group)
                             if group is not None:
                                 in_flight[group] += 1
                     if not futures:
@@ -522,10 +577,12 @@ class Engine:
                                 db.commit()
                                 timeout_logged = True
                     for future in finished:
-                        node_id, attempt, safe, group = futures.pop(future)
+                        node_id, attempt, spec, group = futures.pop(future)
                         if group is not None:
                             in_flight[group] -= 1
-                        cumulative_cost += self._record_future_outcome(db, run_id, future, node_id, attempt, safe)
+                        cumulative_cost += self._record_future_outcome(
+                            db, run_id, future, node_id, attempt, spec, effective_cancel.is_set(),
+                            estimates.get(spec["inputs"].get("operation")))
                         db.commit()
                     if (deadline is not None and time.monotonic() >= deadline) or effective_cancel.is_set():
                         if deadline is not None and time.monotonic() >= deadline:
@@ -538,15 +595,20 @@ class Engine:
                             break
             except KeyboardInterrupt:
                 effective_cancel.set()
+                # Leaving the pool waits for every started handler anyway, so wait here and keep
+                # what they return instead of leaving their nodes RUNNING.
                 while futures:
-                    finished, _ = wait(futures, timeout=5, return_when=FIRST_COMPLETED)
-                    if not finished:
-                        break
+                    try:
+                        finished, _ = wait(futures, timeout=0.5, return_when=FIRST_COMPLETED)
+                    except KeyboardInterrupt:
+                        continue
                     for future in finished:
-                        node_id, attempt, safe, group = futures.pop(future)
+                        node_id, attempt, spec, group = futures.pop(future)
                         if group is not None:
                             in_flight[group] -= 1
-                        self._record_future_outcome(db, run_id, future, node_id, attempt, safe)
+                        self._record_future_outcome(
+                            db, run_id, future, node_id, attempt, spec, True,
+                            estimates.get(spec["inputs"].get("operation")))
                         db.commit()
                 self._event(db, run_id, None, "RUN_INTERRUPTED")
                 db.commit()
@@ -570,7 +632,8 @@ class Engine:
             if row["status"] != "UNCERTAIN":
                 raise ValueError("resolve requires an uncertain node with an externally verified result")
             self._update(db, run_id, node_id, status="SUCCEEDED", output=encoded, error=None)
-            self._event(db, run_id, node_id, "RESOLVED", attempt=row["attempt"])
+            cost = _cost_details(_valid_cost(output.get("cost_usd")) if isinstance(output, dict) else None, None)
+            self._event(db, run_id, node_id, "RESOLVED", attempt=row["attempt"], **cost)
         return self.status(run_id)
 
     def approve(self, run_id, node_id, token, *, reviewer=None, note=None):

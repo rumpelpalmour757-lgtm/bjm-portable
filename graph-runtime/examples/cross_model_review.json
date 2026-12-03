@@ -20,7 +20,8 @@
         "focus": "dialogue-and-clarity",
         "timeout_seconds": 180
       },
-      "retry_safe": true
+      "retry_safe": true,
+      "retry_on_interrupt": false
     },
     {
       "id": "codex-review-a",
@@ -29,11 +30,13 @@
       "inputs": {
         "operation": "codex-review",
         "model": "gpt-5.4",
+        "cross_model_against": "sonnet",
         "focus": "continuity-and-edge-cases",
         "reasoning_effort": "high",
         "timeout_seconds": 180
       },
-      "retry_safe": true
+      "retry_safe": true,
+      "retry_on_interrupt": false
     },
     {
       "id": "approve",

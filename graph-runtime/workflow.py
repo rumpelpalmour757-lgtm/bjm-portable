@@ -80,6 +80,9 @@ def parser_for_cli():
                      help="limit concurrent Codex review nodes within the worker pool")
     run.add_argument("--max-cost-usd", type=float, metavar="USD",
                      help="stop dispatching new tasks once cumulative recorded cost reaches USD")
+    run.add_argument("--call-cost-estimate-usd", type=float, metavar="USD",
+                     help="with --max-cost-usd, charge USD for each Claude or Codex review attempt that "
+                          "reports no cost (every Codex review; failed, timed-out or cancelled calls)")
     run.add_argument("--run-timeout", type=float, metavar="SECONDS",
                      help="stop the run and cancel active reviewers after SECONDS")
     run.add_argument("--fail-before", metavar="NODE", help="simulate a timeout in the demo adapter")
@@ -147,11 +150,14 @@ def _invoke_reviewer(runner, executable, node, dependencies, cancel_event):
         positional_count = sum(
             1 for p in params.values()
             if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            and p.name != "cancel_event"
         )
     except (TypeError, ValueError):
         accepts_cancel = False
         positional_count = 3
-    if positional_count == 2 and not accepts_cancel:
+    if positional_count == 2:
+        if accepts_cancel:
+            return runner(node, dependencies, cancel_event=cancel_event)
         return runner(node, dependencies)
     if accepts_cancel:
         return runner(executable, node, dependencies, cancel_event=cancel_event)
@@ -161,6 +167,7 @@ def _invoke_reviewer(runner, executable, node, dependencies, cancel_event):
 def run_tasks(engine, args, *, claude_command=None, codex_command=None, cancel_event=None):
     demo = demo_handler(getattr(args, "fail_before", None))
     executables = {}
+    estimate = getattr(args, "call_cost_estimate_usd", None)
 
     def preflight(queued, runnable):
         # Every queued review's declaration is checked, but external CLIs are needed only if one can start now.
@@ -177,6 +184,12 @@ def run_tasks(engine, args, *, claude_command=None, codex_command=None, cancel_e
         if CODEX_OPERATION in runnable_ops:
             if not getattr(args, "codex", False):
                 raise ValueError("Codex review nodes require run --codex")
+            if getattr(args, "max_cost_usd", None) is not None and estimate is None:
+                # The Codex adapter reports no cost, so the budget would never move for these nodes.
+                raise ValueError(
+                    "--max-cost-usd cannot limit Codex review nodes, which report no cost; "
+                    "add --call-cost-estimate-usd USD to charge an estimate per attempt, or drop --max-cost-usd"
+                )
             executables[CODEX_OPERATION] = (
                 codex_command
                 if codex_command is not None
@@ -206,6 +219,7 @@ def run_tasks(engine, args, *, claude_command=None, codex_command=None, cancel_e
         preflight=preflight,
         worker_limits=limits,
         max_cost_usd=getattr(args, "max_cost_usd", None),
+        cost_estimates=None if estimate is None else {OPERATION: estimate, CODEX_OPERATION: estimate},
         timeout_seconds=getattr(args, "run_timeout", None),
         cancel_event=cancel_event,
     )
@@ -221,6 +235,11 @@ def _validate_run_options(args):
         raise ValueError("--codex-workers must be a positive integer")
     if args.max_cost_usd is not None and (not math.isfinite(args.max_cost_usd) or args.max_cost_usd <= 0):
         raise ValueError("--max-cost-usd must be a positive number")
+    estimate = args.call_cost_estimate_usd
+    if estimate is not None and (not math.isfinite(estimate) or estimate <= 0):
+        raise ValueError("--call-cost-estimate-usd must be a positive number")
+    if estimate is not None and args.max_cost_usd is None:
+        raise ValueError("--call-cost-estimate-usd requires --max-cost-usd")
     if args.run_timeout is not None and (not math.isfinite(args.run_timeout) or args.run_timeout <= 0):
         raise ValueError("--run-timeout must be a positive number")
 
