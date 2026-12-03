@@ -372,9 +372,9 @@ class Engine:
             rows = db.execute(query, parameters)
             return [dict(row, details=_decode(row["details"])) for row in rows]
 
-    def _recover(self, db, run_id, nodes, estimates):
+    def _recover(self, db, run_id, nodes, estimates, skip=()):
         for node_id, row in nodes.items():
-            if row["status"] != "RUNNING":
+            if row["status"] != "RUNNING" or node_id in skip:
                 continue
             spec = _decode(row["spec"])
             safe = _can_retry_interrupted(spec)
@@ -429,6 +429,30 @@ class Engine:
         self._update(db, run_id, node_id, status="SUCCEEDED", output=output)
         self._event(db, run_id, node_id, "SUCCEEDED", attempt=attempt, **cost)
         return cost.get("cost_usd", 0.0)
+
+    def _settle_interrupted(self, db, run_id, futures, estimates, keep_waiting):
+        """Close an interrupted run; safe to call again if another interrupt cuts it short."""
+        db.rollback()  # drop a record the interrupt cut in half; it is written again below
+        while futures:
+            finished, _ = wait(futures, timeout=0.5 if keep_waiting else 0, return_when=FIRST_COMPLETED)
+            for future in finished:
+                node_id, attempt, spec, _ = futures[future]
+                row = self._nodes(db, run_id)[node_id]
+                if row["status"] == "RUNNING" and row["attempt"] == attempt:
+                    self._record_future_outcome(
+                        db, run_id, future, node_id, attempt, spec, True,
+                        estimates.get(spec["inputs"].get("operation")))
+                    db.commit()
+                del futures[future]
+            if not keep_waiting and not finished:
+                break
+        # A node marked RUNNING whose handler never reached futures was cut off while being
+        # dispatched: treat it like an attempt lost with the coordinator.
+        still_running = {entry[0] for entry in futures.values()}
+        self._recover(db, run_id, self._nodes(db, run_id), estimates, skip=still_running)
+        self._event(db, run_id, None, "RUN_INTERRUPTED",
+                    **({"still_running": sorted(still_running)} if still_running else {}))
+        db.commit()
 
     def run(
         self,
@@ -577,13 +601,15 @@ class Engine:
                                 db.commit()
                                 timeout_logged = True
                     for future in finished:
-                        node_id, attempt, spec, group = futures.pop(future)
-                        if group is not None:
-                            in_flight[group] -= 1
+                        # Record and commit first: an interrupt in between must still find the future.
+                        node_id, attempt, spec, group = futures[future]
                         cumulative_cost += self._record_future_outcome(
                             db, run_id, future, node_id, attempt, spec, effective_cancel.is_set(),
                             estimates.get(spec["inputs"].get("operation")))
                         db.commit()
+                        del futures[future]
+                        if group is not None:
+                            in_flight[group] -= 1
                     if (deadline is not None and time.monotonic() >= deadline) or effective_cancel.is_set():
                         if deadline is not None and time.monotonic() >= deadline:
                             effective_cancel.set()
@@ -596,22 +622,15 @@ class Engine:
             except KeyboardInterrupt:
                 effective_cancel.set()
                 # Leaving the pool waits for every started handler anyway, so wait here and keep
-                # what they return instead of leaving their nodes RUNNING.
-                while futures:
+                # what they return instead of leaving their nodes RUNNING. A second interrupt stops
+                # the waiting: what has returned is still recorded, the rest stays RUNNING.
+                keep_waiting = True
+                while True:
                     try:
-                        finished, _ = wait(futures, timeout=0.5, return_when=FIRST_COMPLETED)
+                        self._settle_interrupted(db, run_id, futures, estimates, keep_waiting)
+                        break
                     except KeyboardInterrupt:
-                        continue
-                    for future in finished:
-                        node_id, attempt, spec, group = futures.pop(future)
-                        if group is not None:
-                            in_flight[group] -= 1
-                        self._record_future_outcome(
-                            db, run_id, future, node_id, attempt, spec, True,
-                            estimates.get(spec["inputs"].get("operation")))
-                        db.commit()
-                self._event(db, run_id, None, "RUN_INTERRUPTED")
-                db.commit()
+                        keep_waiting = False
                 raise
         return self.status(run_id)
 
@@ -724,7 +743,11 @@ class Engine:
                 self._update(db, run_id, node_id, spec=_json(spec))
                 for name in sorted(affected):
                     revision = nodes[name]["revision"] + 1
+                    # The output is about to be cleared. A database written before attempt costs were
+                    # logged holds the cost only there, so the event carries it on.
+                    cost = _node_cost_usd(nodes[name]["output"]) if nodes[name]["status"] == "SUCCEEDED" else 0.0
+                    spent = {"attempt": nodes[name]["attempt"], **_cost_details(cost, None)} if cost > 0 else {}
                     self._update(db, run_id, name, status="PENDING", revision=revision, token=None,
                                  output=None, fingerprint=None, error=None)
-                    self._event(db, run_id, name, "INVALIDATED", changed_node=node_id, revision=revision)
+                    self._event(db, run_id, name, "INVALIDATED", changed_node=node_id, revision=revision, **spent)
         return self.status(run_id)

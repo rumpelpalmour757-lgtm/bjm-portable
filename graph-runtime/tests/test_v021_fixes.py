@@ -200,6 +200,25 @@ class SpendAccountingTests(WorkspaceCase):
         self.assertEqual(status["nodes"]["two"]["status"], "PENDING")
         self.assertEqual(self.events(engine, "r", "BUDGET_REACHED")[0]["details"]["cost_usd"], 0.7)
 
+    def test_editing_an_older_database_keeps_the_cost_held_only_in_the_output(self):
+        engine = self.engine("r", [
+            {"id": "one", "deps": [], "inputs": {"text": "a"}, "retry_safe": True},
+            {"id": "two", "deps": ["one"], "inputs": {}, "retry_safe": True},
+        ])
+        with closing(sqlite3.connect(engine.db_path)) as db, db:
+            db.execute("UPDATE nodes SET status = 'SUCCEEDED', attempt = 1, output = ? WHERE id = 'one'",
+                       (json.dumps({"cost_usd": 0.6}),))
+            db.execute("INSERT INTO events(run_id,node_id,event,details,at) VALUES ('r','one','SUCCEEDED',?,?)",
+                       (json.dumps({"attempt": 1}), "2026-12-01T00:00:00+00:00"))
+        engine.edit("r", "one", {"text": "b"})
+        invalidated = self.events(engine, "r", "INVALIDATED")
+        self.assertEqual([event["details"].get("cost_usd") for event in invalidated], [0.6, None])
+        calls = []
+        status = engine.run("r", lambda node, deps: calls.append(node["id"]), workers=1, max_cost_usd=0.5)
+        self.assertEqual(calls, [])
+        self.assertEqual(status["nodes"]["one"]["status"], "PENDING")
+        self.assertEqual(self.events(engine, "r", "BUDGET_REACHED")[0]["details"]["cost_usd"], 0.6)
+
     def test_invalid_cost_estimates_are_refused(self):
         engine = self.engine("r", [{"id": "n", "deps": [], "inputs": {}}])
         for bad in ({"op": 0}, {"op": "1"}, {"op": float("nan")}, [("op", 1.0)], {1: 1.0}):
@@ -353,6 +372,103 @@ class InterruptTests(WorkspaceCase):
 
         return patch.object(bjm_engine, "wait", side_effect=wait_until_started)
 
+    def test_interrupt_while_a_task_is_being_dispatched_leaves_no_running_node(self):
+        engine = self.engine("r", [
+            {"id": "external", "deps": [], "inputs": {}},
+            {"id": "repeatable", "deps": [], "inputs": {}, "retry_safe": True},
+        ])
+        calls = []
+
+        def handler(node, deps):
+            calls.append(node["id"])
+            return {"done": node["id"]}
+
+        # Each run is cut off after STARTED is committed and before the handler reaches the pool.
+        for expected in ({"external": "UNCERTAIN", "repeatable": "PENDING"},
+                         {"external": "UNCERTAIN", "repeatable": "PENDING"}):
+            with patch.object(bjm_engine.ThreadPoolExecutor, "submit", side_effect=KeyboardInterrupt), \
+                    self.assertRaises(KeyboardInterrupt):
+                engine.run("r", handler, workers=1)
+            nodes = engine.status("r")["nodes"]
+            self.assertEqual({name: node["status"] for name, node in nodes.items()}, expected)
+        self.assertEqual(nodes["external"]["error"], "coordinator interrupted")
+        self.assertEqual(calls, [])
+        names = [event["event"] for event in engine.events("r")]
+        self.assertEqual(names[-1], "RUN_INTERRUPTED")
+        self.assertEqual(names.count("UNCERTAIN"), 1)
+        self.assertEqual(names.count("RECOVERED"), 1)
+
+    def test_interrupt_while_a_result_is_being_stored_keeps_the_result(self):
+        engine = self.engine("r", [
+            {"id": "a", "deps": [], "inputs": {}},
+            {"id": "b", "deps": [], "inputs": {}},
+        ])
+        real_record = bjm_engine.Engine._record_future_outcome
+        cut = []
+
+        def record_cut_once(self, db, run_id, future, node_id, *args):
+            if not cut:
+                cut.append(node_id)
+                # Half-write the record, as an interrupt between the update and the commit would.
+                self._update(db, run_id, node_id, status="FAILED", error="half written")
+                raise KeyboardInterrupt()
+            return real_record(self, db, run_id, future, node_id, *args)
+
+        with patch.object(bjm_engine.Engine, "_record_future_outcome", record_cut_once), \
+                self.assertRaises(KeyboardInterrupt):
+            engine.run("r", lambda node, deps: {"done": node["id"]}, workers=2)
+        nodes = engine.status("r")["nodes"]
+        self.assertEqual({name: node["status"] for name, node in nodes.items()}, {"a": "SUCCEEDED", "b": "SUCCEEDED"})
+        self.assertEqual(nodes[cut[0]]["output"], {"done": cut[0]})
+        names = [event["event"] for event in engine.events("r")]
+        self.assertEqual(names.count("SUCCEEDED"), 2)
+        self.assertEqual(names[-1], "RUN_INTERRUPTED")
+
+    def test_second_interrupt_stops_waiting_for_a_handler_that_does_not_return(self):
+        engine = self.engine("r", [
+            {"id": "slow", "deps": [], "inputs": {}},
+            {"id": "quick", "deps": [], "inputs": {}},
+        ])
+        started = threading.Event()
+        quick_done = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def handler(node, deps):
+            if node["id"] == "quick":
+                quick_done.set()
+                return {"done": "quick"}
+            started.set()
+            release.wait(10)
+            return {"done": "slow"}
+
+        real_wait = bjm_engine.wait
+        calls = []
+
+        def wait_interrupted_twice(*args, **kwargs):
+            calls.append(1)
+            if len(calls) <= 2:
+                self.assertTrue(started.wait(5) and quick_done.wait(5))
+                time.sleep(0.1)  # let the quick handler's future finish
+                raise KeyboardInterrupt()
+            if len(calls) == 4:
+                release.set()  # the waiting is over; let the pool shut down
+            return real_wait(*args, **kwargs)
+
+        begun = time.monotonic()
+        with patch.object(bjm_engine, "wait", side_effect=wait_interrupted_twice), \
+                self.assertRaises(KeyboardInterrupt):
+            engine.run("r", handler, workers=2)
+        self.assertLess(time.monotonic() - begun, 5)
+        nodes = engine.status("r")["nodes"]
+        self.assertEqual(nodes["quick"]["status"], "SUCCEEDED")
+        self.assertEqual(nodes["slow"]["status"], "RUNNING")
+        last = engine.events("r")[-1]
+        self.assertEqual(last["event"], "RUN_INTERRUPTED")
+        self.assertEqual(last["details"], {"still_running": ["slow"]})
+        # The next run treats the abandoned attempt as lost with the coordinator.
+        self.assertEqual(engine.run("r", handler)["nodes"]["slow"]["status"], "UNCERTAIN")
+
     def test_a_failure_without_cancellation_still_follows_retry_safe(self):
         engine = self.engine("r", [
             {"id": "paid", "deps": [], "inputs": {}, "retry_safe": True, "retry_on_interrupt": False}])
@@ -366,8 +482,9 @@ class InterruptTests(WorkspaceCase):
     def test_cli_keeps_finished_demo_work_on_sigint_and_sigterm(self):
         graph = self.workspace / "graph.json"
         graph.write_text(json.dumps({"version": "t", "nodes": [
-            {"id": "a", "deps": [], "inputs": {"text": "a", "delay_seconds": 1.5}},
-            {"id": "b", "deps": [], "inputs": {"text": "b", "delay_seconds": 1.5}, "retry_safe": True},
+            # Longer than the 5 seconds v1.13.0 waited before it gave up on running handlers.
+            {"id": "a", "deps": [], "inputs": {"text": "a", "delay_seconds": 6}},
+            {"id": "b", "deps": [], "inputs": {"text": "b", "delay_seconds": 6}, "retry_safe": True},
         ]}), encoding="utf-8")
         for number in (signal.SIGINT, signal.SIGTERM):
             with self.subTest(signal=number):
@@ -385,7 +502,7 @@ class InterruptTests(WorkspaceCase):
                             break
                         time.sleep(0.05)
                     process.send_signal(number)
-                    _, stderr = process.communicate(timeout=15)
+                    _, stderr = process.communicate(timeout=30)
                 finally:
                     if process.poll() is None:
                         process.kill()
@@ -549,6 +666,14 @@ class CrossModelDeclarationTests(WorkspaceCase):
         self.assertIsNone(reviewers.codex_node_problem(self.codex()))
         self.assertIsNone(claude_review.node_problem(self.claude(model="sonnet", cross_model_against="gpt-5.4")))
         self.assertIsNone(claude_review.node_problem(self.claude(model="sonnet")))
+
+    def test_dotted_ids_are_compared_by_their_first_letters(self):
+        # Documented limit: a shared region or provider prefix is read as the family, so the pair is
+        # refused although the models differ. Writing the author's bare model name gets past it.
+        prefixed = self.codex(model="us.amazon.nova-pro", cross_model_against="us.meta.llama3-70b")
+        self.assertIn("same model family", reviewers.codex_node_problem(prefixed))
+        bare = self.codex(model="us.amazon.nova-pro", cross_model_against="llama3-70b")
+        self.assertIsNone(reviewers.codex_node_problem(bare))
 
     def test_init_refuses_a_same_family_declaration(self):
         engine = bjm_engine.Engine(self.workspace / "x.db")

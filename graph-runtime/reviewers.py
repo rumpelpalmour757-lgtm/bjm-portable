@@ -321,7 +321,9 @@ def cross_model_problem(inputs, reviewer_model):
     node requests no explicit model, or requests one whose name stem is the same as the author's
     (any two Claude names count as the same). Only the requested strings are compared: the check
     cannot see which model a CLI really used, and it does not know that two differently named
-    models come from one provider.
+    models come from one provider. A dotted ID is compared by the letters it starts with, so two
+    different models behind one region or provider prefix ("us.meta.x", "us.amazon.y") are refused
+    as well; cross_model_against is free text, so the author's bare model name avoids that.
     """
     if "cross_model_against" not in inputs:
         return None
