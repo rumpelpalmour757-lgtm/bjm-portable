@@ -268,6 +268,7 @@ class CommandLineTests(unittest.TestCase):
         return subprocess.run(
             [sys.executable, str(SCRIPT), *arguments],
             text=True,
+            encoding="utf-8",
             capture_output=True,
             check=False,
         )

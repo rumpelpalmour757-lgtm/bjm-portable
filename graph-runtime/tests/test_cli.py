@@ -40,6 +40,7 @@ class WorkflowCLITest(unittest.TestCase):
             cwd=self.workspace,
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=15,
         )
         self.assertEqual(

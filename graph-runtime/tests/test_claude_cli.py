@@ -402,7 +402,7 @@ class ClaudeReviewCrossPlatformTest(unittest.TestCase):
 import json, sys
 
 mode = sys.argv[1]
-raw = sys.stdin.read()
+raw = sys.stdin.buffer.read().decode("utf-8")
 data = json.loads(raw)
 args = sys.argv[2:]
 if mode == "exit":
@@ -421,7 +421,8 @@ payload = {
     "total_cost_usd": 0.042,
     "duration_ms": 1250,
 }
-print(json.dumps(payload, ensure_ascii=False))
+sys.stdout.buffer.write((json.dumps(payload, ensure_ascii=False) + "\\n").encode("utf-8"))
+sys.stdout.buffer.flush()
 """.lstrip(),
             encoding="utf-8",
         )

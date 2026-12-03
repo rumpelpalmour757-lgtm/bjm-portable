@@ -10,7 +10,17 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parent
 
 
+def _utf8_stdio():
+    for stream, error_mode in ((sys.stdout, "strict"), (sys.stderr, "replace")):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors=error_mode)
+            except (AttributeError, OSError, ValueError):
+                pass
+
+
 def main():
+    _utf8_stdio()
     with TemporaryDirectory(prefix="bjm-graph-demo-") as folder:
         command = [
             sys.executable, "-B", str(ROOT / "workflow.py"),
