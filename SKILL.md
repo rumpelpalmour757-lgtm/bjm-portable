@@ -54,4 +54,4 @@ python scripts/workflow.py evaluate checkpoint.json
 
 命令和输入格式见[运行说明](references/runtime.md)。脚本按已选意图给出建议，并核对提交的记录。实质审查以原文和证据为准，采纳由用户决定。只有本文件时，直接按上文执行和核对即可。交付用户要的成果，并说明会影响使用的缺口。
 
-需要用 Claude Code 或 Codex CLI 跑跨模型独立审查，并保存分支结果、费用／超时护栏和人工审批记录时，见[图执行器 v0.2.0 跨模型审查说明](graph-runtime/README.md#使用-claude-code-与-codex-cli-跨模型并行审稿)。启用 `run --claude` / `run --codex` 前，按任务授权确定可发送的候选和审查要求；工程模块随包内置 Agent Skills `0.6.19`，宪法与冲突裁决规则已升级至 `BJM-AIC-1.3`。BJM 只核对报告的格式和引句是否出自稿件；报告里没有结论，不等于稿件没有问题，批准前仍要看稿件本身。
+需要用 Claude Code 或 Codex CLI 跑审查节点，并保存分支结果、费用／超时护栏和人工审批记录时，见[图执行器 v0.2.1 跨模型审查说明](graph-runtime/README.md#使用-claude-code-与-codex-cli-跨模型并行审稿)。启用 `run --claude` / `run --codex` 前，按任务授权确定可发送的候选和审查要求；审稿模型和写稿模型是否不同，只有在节点上写了 `cross_model_against` 时才按名字核对，实际答复的模型未必知道；真实 Codex CLI 在只读沙箱里能读到哪些本机文件未验证，说明里写了发出去的是什么；工程模块随包内置 Agent Skills `0.6.19`，宪法与冲突裁决规则已升级至 `BJM-AIC-1.3`。BJM 只核对报告的格式和引句是否出自稿件；报告里没有结论，不等于稿件没有问题，批准前仍要看稿件本身。

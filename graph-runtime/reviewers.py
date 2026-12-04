@@ -241,6 +241,8 @@ def run_subprocess_cancellable(
     """Run a subprocess in its own process group with pipe-safe cancellation and process-tree cleanup."""
     if cancel_event is not None and cancel_event.is_set():
         raise ReviewCancelled("review cancelled before process start")
+    # Encode before the process exists, so text that cannot be encoded never leaves a child waiting on stdin.
+    payload = input_text.encode("utf-8") if input_text is not None else None
 
     popen_kwargs = {
         "stdin": subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
@@ -263,7 +265,6 @@ def run_subprocess_cancellable(
 
     def _communicate():
         try:
-            payload = input_text.encode("utf-8") if input_text is not None else None
             stdout_b, stderr_b = proc.communicate(input=payload)
             result["stdout_b"] = stdout_b
             result["stderr_b"] = stderr_b
@@ -301,6 +302,42 @@ def run_subprocess_cancellable(
     return result.get("stdout_b") or b"", stderr_text, result.get("returncode")
 
 
+_CLAUDE_NAME_RE = re.compile(r"(?<![a-z])(?:claude|haiku|sonnet|opus|fable)(?![a-z])")
+
+
+def _model_name_stem(model):
+    """Reduce a requested model string to the name it starts with, for comparing two requests."""
+    name = model.strip().lower()
+    if _CLAUDE_NAME_RE.search(name):
+        return "claude"
+    match = re.match(r"[a-z]+", name.rsplit("/", 1)[-1])
+    return match.group(0) if match else name
+
+
+def cross_model_problem(inputs, reviewer_model):
+    """Check the optional cross_model_against declaration of a review node; return a message or None.
+
+    cross_model_against names the model that wrote the candidate. The review is refused when this
+    node requests no explicit model, or requests one whose name stem is the same as the author's
+    (any two Claude names count as the same). Only the requested strings are compared: the check
+    cannot see which model a CLI really used, and it does not know that two differently named
+    models come from one provider. A dotted ID is compared by the letters it starts with, so two
+    different models behind one region or provider prefix ("us.meta.x", "us.amazon.y") are refused
+    as well; cross_model_against is free text, so the author's bare model name avoids that.
+    """
+    if "cross_model_against" not in inputs:
+        return None
+    author = inputs["cross_model_against"]
+    if not isinstance(author, str) or not author.strip() or len(author) > 80:
+        return "cross_model_against must name the model that wrote the candidate"
+    if not isinstance(reviewer_model, str) or not reviewer_model.strip():
+        return "cross_model_against needs an explicit reviewer model to compare with"
+    if _model_name_stem(reviewer_model) == _model_name_stem(author):
+        return (f"cross_model_against {author!r} refuses reviewer model {reviewer_model!r}: "
+                "both names belong to the same model family")
+    return None
+
+
 def codex_node_problem(node):
     """Validate codex-review node declaration before running any branch."""
     node_id = node.get("id", "<node>")
@@ -322,6 +359,9 @@ def codex_node_problem(node):
             validate_timeout(inputs["timeout_seconds"], label="timeout_seconds")
         except ValueError as exc:
             return f"{node_id}: Codex review {exc}"
+    problem = cross_model_problem(inputs, model)
+    if problem is not None:
+        return f"{node_id}: Codex review {problem}"
     return None
 
 
@@ -337,7 +377,15 @@ def _parse_codex_report(text, candidate):
 
 
 def codex_review(executable, node, dependencies, *, cancel_event=None):
-    """Run an external read-only Codex review and verify structured, grounded findings."""
+    """Run an external read-only Codex review and verify structured, grounded findings.
+
+    The CLI is started in a new temporary directory that holds only the output schema, not in the
+    caller's working directory. The prompt (review rules, node ID, focus and candidate text) goes
+    to it on stdin. What a real Codex CLI can still read through absolute paths under its
+    read-only sandbox has not been verified. A relative program path is made absolute first; other
+    parts of a command sequence are passed on as given, so they must not depend on the caller's
+    working directory.
+    """
     problem = codex_node_problem(node)
     if problem is not None:
         raise ValueError(problem)
@@ -347,9 +395,12 @@ def codex_review(executable, node, dependencies, *, cancel_event=None):
     effort = inputs.get("reasoning_effort")
     timeout = validate_timeout(inputs.get("timeout_seconds"), default=DEFAULT_TIMEOUT_SECONDS)
     base_cmd = normalize_executable(executable, label="codex", launch_error_cls=CodexLaunchError)
+    if os.sep in base_cmd[0] or "/" in base_cmd[0]:
+        # The CLI starts in a temporary directory, so a relative program path must not depend on cwd.
+        base_cmd[0] = os.path.abspath(base_cmd[0])
     prompt = build_review_prompt(node, candidate, role=ROLE)
 
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="bjm-codex-") as tmpdir:
         tmp_path = Path(tmpdir)
         schema_path = tmp_path / "schema.json"
         last_message_path = tmp_path / "last_message.json"
@@ -378,6 +429,7 @@ def codex_review(executable, node, dependencies, *, cancel_event=None):
             input_text=prompt,
             timeout=timeout,
             cancel_event=cancel_event,
+            cwd=tmp_path,
             launch_error_cls=CodexLaunchError,
         )
         if returncode != 0:
@@ -397,10 +449,16 @@ def codex_review(executable, node, dependencies, *, cancel_event=None):
         "findings": findings,
         "artifact_sha256": hashlib.sha256(candidate.encode("utf-8")).hexdigest(),
         "model_requested": model,
+        # The adapter reads only the final message, which does not name the model that answered.
+        "models_reported": [],
+        "model_actual": "unknown",
         "provider": "codex",
+        "reviewer_adapter": CODEX_OPERATION,
     }
     if effort is not None:
         report["reasoning_effort"] = effort
+    if "cross_model_against" in inputs:
+        report["cross_model_against"] = inputs["cross_model_against"]
     return report
 
 
@@ -414,7 +472,14 @@ _REGISTRY = {
 
 
 def register_reviewer(operation, problem_fn, runner_fn, *, cli=None):
-    """Register or override a custom reviewer operation adapter."""
+    """Register or override a custom reviewer operation adapter.
+
+    problem_fn(node) returns a message for an unusable declaration, else None. runner_fn is called
+    as runner_fn(executable, node, dependencies) or runner_fn(node, dependencies); either form may
+    also take cancel_event (as a keyword), an event that is set when the run is cancelled.
+    executable is None for custom operations. To count toward --max-cost-usd, return cost_usd in
+    the result, or set a cost_usd attribute on the exception raised after a billed call.
+    """
     if not isinstance(operation, str) or not operation.strip():
         raise ValueError("operation must be a nonempty string")
     if not callable(problem_fn) or not callable(runner_fn):

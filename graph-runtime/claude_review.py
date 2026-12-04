@@ -16,6 +16,7 @@ from reviewers import (
     ReviewLaunchError,
     ReviewProcessError,
     ReviewReportError,
+    cross_model_problem,
     grounded as _grounded,
     normalize_executable,
     register_reviewer,
@@ -55,7 +56,7 @@ def node_problem(node):
             validate_timeout(inputs["timeout_seconds"], label="timeout_seconds")
         except ValueError as error:
             return f"requires {error}"
-    return None
+    return cross_model_problem(inputs, model)
 
 
 def _reported_models(result):
@@ -102,6 +103,15 @@ def _parse_report_with_metrics(stdout, candidate):
                 or not _grounded(finding["quote"], candidate)):
             raise ClaudeReportError("every finding must contain an exact quotation, issue, and suggestion")
     return session_id, findings, _reported_models(result), _extract_metrics(result)
+
+
+def _envelope_cost(stdout):
+    """Best-effort cost of a call whose result is being refused, when the CLI still reported one."""
+    try:
+        result = json.loads(stdout)
+    except (UnicodeError, ValueError, RecursionError):
+        return None
+    return _extract_metrics(result).get("cost_usd") if isinstance(result, dict) else None
 
 
 def _parse_report(stdout, candidate):
@@ -157,16 +167,28 @@ def review(executable, node, dependencies, *, cancel_event=None):
             # Claude Code's own error messages reach the operator's terminal; stdout stays the report.
             sys.stderr.write(stderr_text)
             sys.stderr.flush()
-    if returncode != 0:
-        raise ClaudeProcessError("Claude Code returned a failed exit status")
-    session_id, findings, models, metrics = _parse_report_with_metrics(stdout_b, candidate)
+    try:
+        if returncode != 0:
+            raise ClaudeProcessError("Claude Code returned a failed exit status")
+        session_id, findings, models, metrics = _parse_report_with_metrics(stdout_b, candidate)
+    except (ClaudeProcessError, ClaudeReportError) as error:
+        # The call may have been billed even though its report is refused; let the budget see the cost.
+        cost = _envelope_cost(stdout_b)
+        if cost is not None:
+            error.cost_usd = cost
+        raise
     report = {
         "findings": findings,
         "session_id": session_id,
         "artifact_sha256": hashlib.sha256(candidate.encode("utf-8")).hexdigest(),
         "model_requested": model,
         "models_reported": models,
+        # Names come from the CLI result; when it lists none, the model that answered is not known.
+        "model_actual": "reported-by-cli" if models else "unknown",
+        "reviewer_adapter": OPERATION,
     }
+    if "cross_model_against" in node["inputs"]:
+        report["cross_model_against"] = node["inputs"]["cross_model_against"]
     report.update(metrics)
     return report
 

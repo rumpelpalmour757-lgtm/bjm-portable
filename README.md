@@ -25,17 +25,17 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img alt="版本 v1.13.0" src="docs/images/home/badge-version.svg" width="93" height="26"></a>
+  <a href="CHANGELOG.md"><img alt="版本 v1.13.1" src="docs/images/home/badge-version.svg" width="93" height="26"></a>
   <a href="references/bjm-v3.2.md"><img alt="协议 BJM v3.2" src="docs/images/home/badge-protocol.svg" width="111" height="26"></a>
   <a href="references/methods.md"><img alt="工程模块 26 个" src="docs/images/home/badge-modules.svg" width="113" height="26"></a>
-  <a href="#可选的本地核验"><img alt="测试 BJM 53 项、图执行器 56 项" src="docs/images/home/badge-tests.svg" width="115" height="26"></a>
+  <a href="#可选的本地核验"><img alt="测试 BJM 53 项、图执行器 85 项" src="docs/images/home/badge-tests.svg" width="115" height="26"></a>
   <a href="graph-runtime/README.md"><img alt="图执行器需要 Python 3.10+" src="docs/images/home/badge-python.svg" width="106" height="26"></a>
   <a href="LICENSE"><img alt="许可 MIT" src="docs/images/home/badge-license.svg" width="79" height="26"></a>
 </p>
 
 <p align="center">
   <a href="https://rumpelpalmour757-lgtm.github.io/bjm-portable/"><img alt="打开交互展示台（GitHub Pages）" src="docs/images/home/cta-showcase.svg" width="151" height="38"></a>
-  <a href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/releases"><img alt="前往 GitHub Releases（v1.13.0）" src="docs/images/home/cta-download.svg" width="196" height="38"></a>
+  <a href="https://github.com/rumpelpalmour757-lgtm/bjm-portable/releases"><img alt="前往 GitHub Releases（v1.13.1）" src="docs/images/home/cta-download.svg" width="196" height="38"></a>
   <a href="SKILL.md"><img alt="从入口文件 SKILL.md 开始" src="docs/images/home/cta-skill.svg" width="167" height="38"></a>
 </p>
 
@@ -100,9 +100,9 @@ python scripts/workflow.py evaluate examples/checkpoint.json
 
 <a name="可选的图执行器"></a>
 
-想看中断后如何恢复，可用 Python 3.10 或更新版本运行 `python -B graph-runtime/demo.py`（Linux/macOS 可用 `python3`）。本地演示模拟两章联审，可以看到其中一支失败后如何补跑，以及稿件变化后旧审批如何失效。图执行器 `v0.2.0` 起除 Claude Code（`--claude`）外还支持 Codex CLI（`--codex`）跨模型只读联审、预算（`--max-cost-usd`）与运行超时/信号清理护栏（`--run-timeout` / `SIGINT` / `SIGTERM`），以及 `approve`/`reject` 审核者与理由记录。[图执行器 v0.2.0 用法](graph-runtime/README.md)
+想看中断后如何恢复，可用 Python 3.10 或更新版本运行 `python -B graph-runtime/demo.py`（Linux/macOS 可用 `python3`）。本地演示模拟两章联审，可以看到其中一支失败后如何补跑，以及稿件变化后旧审批如何失效。图执行器 `v0.2.0` 起除 Claude Code（`--claude`）外还支持 Codex CLI（`--codex`）只读审稿节点、预算（`--max-cost-usd`）与运行超时/信号清理护栏（`--run-timeout` / `SIGINT` / `SIGTERM`），以及 `approve`/`reject` 审核者与理由记录。`v0.2.1` 改了预算漏算、中断后丢结果、Codex 在当前目录启动等问题，并写明预算管不到什么、“跨模型”核对到哪一步、发给 Codex 的是什么。[图执行器 v0.2.1 用法](graph-runtime/README.md)
 
-v1.13.0（协议宪法 `BJM-AIC-1.3` / 内置 Agent Skills `0.6.19` / 图执行器 `v0.2.0`）已在 **GitHub Actions CI（[BJM Tests 运行记录](https://github.com/rumpelpalmour757-lgtm/bjm-portable/actions/runs/47089735298)）** 与本地全面通过：Ubuntu（Python 3.10 / 3.12 / 3.13）通过全部 53 项主套件、56 项图执行器测试及 `demo.py`（0 跳过）；Windows Server 2025（Python 3.12、`cp1252` 环境）与 Windows 11 本地（Python 3.12.10）通过 52/53 项主套件（1 项因 `/dev/full` 跳过）、43/56 项图执行器测试（13 项因原 POSIX shell 剧本跳过，含新增 15 项跨平台审查与编码回归全过）及 `demo.py`，Claude Code 与 Codex CLI 接入均使用本地模拟 CLI 测试。**真实付费模型调用、macOS，以及采用 BJM 前后的交付质量差异尚未验证。**[版本与验证记录](CHANGELOG.md)
+v1.13.1（协议宪法 `BJM-AIC-1.3` / 内置 Agent Skills `0.6.19` / 图执行器 `v0.2.1`）是对 v1.13.0 的更正版。改动后在 Linux 本地（Python 3.13）跑过主套件 53 项和图执行器 85 项，全过、0 跳过，`demo.py` 跑通；提交 `960eeed` 在 [GitHub Actions](https://github.com/rumpelpalmour757-lgtm/bjm-portable/actions/runs/47111987846)上四个作业均成功：Ubuntu（Python 3.10 / 3.12 / 3.13）各通过主套件 53 项和图执行器 85 项；Windows Server 2025（Python 3.12）主套件 53 项跳过 1 项，图执行器 85 项跳过 14 项，其余通过；这之后只改了说明文字。**Windows 上跳过的 15 项所覆盖的行为和 macOS 未验证**。上一版 v1.13.0 的 [GitHub Actions 运行记录](https://github.com/rumpelpalmour757-lgtm/bjm-portable/actions/runs/47089735298)里，Ubuntu（Python 3.10 / 3.12 / 3.13）和 Windows Server 2025（Python 3.12）四个作业均成功；这一版读过这次运行的作业日志：Ubuntu 三个作业各通过 53 项主套件和当时的 56 项图执行器测试，Windows 通过 52/53 和 43/56（1 项因 `/dev/full`、13 项因 POSIX shell 剧本跳过）。v1.13.0 还写过“Windows 11 本地（Python 3.12.10）”的结果，仓库和 CI 里没有可核对的记录，是那一版自己报的，未复核。Claude Code 与 Codex CLI 接入均使用本地模拟 CLI 测试。这一版的测试和复核由 AI 模型的实例完成，复核用的是和改动作者同一个模型的新实例，不是独立第三方评审。**真实付费模型调用、真实 Codex 沙箱的读取范围、macOS，以及采用 BJM 前后的交付质量差异尚未验证。**[版本与验证记录](CHANGELOG.md)
 
 <a name="和另外两个仓库的关系"></a>
 <a name="获取和许可"></a>
@@ -115,4 +115,4 @@ v1.13.0（协议宪法 `BJM-AIC-1.3` / 内置 Agent Skills `0.6.19` / 图执行�
 - [AI 协作宪法](https://github.com/rumpelpalmour757-lgtm/rule-conflict-constitution)（[展示台](https://rumpelpalmour757-lgtm.github.io/rule-conflict-constitution/)）提供独立的规则冲突裁决方法和登记模板。BJM 内部的授权和冲突按本包协议 §11 处理。
 - [跨平台网络隐私与本机环境工具包](https://github.com/rumpelpalmour757-lgtm/cross-platform-privacy-environment-kit)（[展示台](https://rumpelpalmour757-lgtm.github.io/cross-platform-privacy-environment-kit/)）提供只读环境体检、跨端路由规则生成、Windows 防泄漏护盾与离线交互工作台。
 
-作者为 Celeste，历次由 Claude 协助整理与合并的改动见[版本记录](CHANGELOG.md)。本项目使用 [MIT 许可](LICENSE)。随包提供的工程模块来自 Addy Osmani 的 Agent Skills，使用其自身的 MIT 许可。[第三方来源与许可](THIRD-PARTY-NOTICES.md)
+作者为 Celeste。各版改动多由 AI 协助整理与合并，哪一版改了什么、验证到哪一步见[版本记录](CHANGELOG.md)。本项目使用 [MIT 许可](LICENSE)。随包提供的工程模块来自 Addy Osmani 的 Agent Skills，使用其自身的 MIT 许可。[第三方来源与许可](THIRD-PARTY-NOTICES.md)
