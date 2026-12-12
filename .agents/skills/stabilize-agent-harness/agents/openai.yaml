@@ -1,0 +1,4 @@
+interface:
+  display_name: "Agent 执行流程加固"
+  short_description: "诊断代理任务跑偏、误报完成、重复重试和断点丢失，并验证针对性修复"
+  default_prompt: "用 $stabilize-agent-harness 检查这次 Agent 失败记录，定位执行流程缺口并验证最小修复。"
