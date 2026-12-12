@@ -172,7 +172,7 @@ def run_tasks(engine, args, *, claude_command=None, codex_command=None, cancel_e
     def preflight(queued, runnable):
         # Every queued review's declaration is checked, but external CLIs are needed only if one can start now.
         check_review_nodes(queued, "fix its inputs with edit, or its deps in a new run")
-        runnable_ops = {node["inputs"].get("operation") for node in runnable}
+        runnable_ops = {op for op in (node["inputs"].get("operation") for node in runnable) if isinstance(op, str)}
         if OPERATION in runnable_ops:
             if not getattr(args, "claude", False):
                 raise ValueError("Claude review nodes require run --claude")

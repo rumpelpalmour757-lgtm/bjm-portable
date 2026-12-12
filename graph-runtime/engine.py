@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
+import bisect
 import hashlib
 import hmac
 import inspect
@@ -198,6 +199,12 @@ def _can_retry_interrupted(spec):
     return spec["retry_safe"] and spec.get("retry_on_interrupt", True)
 
 
+def _operation(spec):
+    """inputs.operation when it is a string; a list or an object names no worker limit or estimate."""
+    operation = spec["inputs"].get("operation")
+    return operation if isinstance(operation, str) else None
+
+
 class Engine:
     def __init__(self, db_path, *, initialize=True):
         self.db_path = Path(db_path).resolve()
@@ -381,7 +388,7 @@ class Engine:
             state = "PENDING" if safe else "UNCERTAIN"
             self._update(db, run_id, node_id, status=state, error="coordinator interrupted")
             # The interrupted attempt left no outcome, so only an operator estimate can be charged for it.
-            cost = _cost_details(None, estimates.get(spec["inputs"].get("operation")))
+            cost = _cost_details(None, estimates.get(_operation(spec)))
             self._event(db, run_id, node_id, "RECOVERED" if safe else "UNCERTAIN", attempt=row["attempt"], **cost)
         db.commit()
 
@@ -406,8 +413,10 @@ class Engine:
                 charges[(node_id, row["attempt"])] = _node_cost_usd(row["output"])
         return math.fsum(charges.values())
 
-    def _record_future_outcome(self, db, run_id, future, node_id, attempt, spec, interrupted, estimate):
-        """Store one finished attempt and return the cost charged for it."""
+    def _record_future_outcome(self, db, run_id, future, node_id, attempt, spec, interrupted, estimate,
+                               mirror=None):
+        """Store one finished attempt and return the cost charged for it; mirror, if given, follows."""
+        mirror = {} if mirror is None else mirror
         try:
             output = _json(future.result())
             output.encode("utf-8")
@@ -422,11 +431,13 @@ class Engine:
             cost = _cost_details(_valid_cost(getattr(exc, "cost_usd", None)),
                                  None if state == "REJECTED" else estimate)
             self._update(db, run_id, node_id, status=state, error=error)
+            mirror.update(status=state, error=error)
             self._event(db, run_id, node_id, state, attempt=attempt, error=error, **cost)
             return cost.get("cost_usd", 0.0)
         data = _decode(output)
         cost = _cost_details(_valid_cost(data.get("cost_usd")) if isinstance(data, dict) else None, estimate)
         self._update(db, run_id, node_id, status="SUCCEEDED", output=output)
+        mirror.update(status="SUCCEEDED", output=output)
         self._event(db, run_id, node_id, "SUCCEEDED", attempt=attempt, **cost)
         return cost.get("cost_usd", 0.0)
 
@@ -441,7 +452,7 @@ class Engine:
                 if row["status"] == "RUNNING" and row["attempt"] == attempt:
                     self._record_future_outcome(
                         db, run_id, future, node_id, attempt, spec, True,
-                        estimates.get(spec["inputs"].get("operation")))
+                        estimates.get(_operation(spec)))
                     db.commit()
                 del futures[future]
             if not keep_waiting and not finished:
@@ -501,124 +512,177 @@ class Engine:
                 preflight(queued, self._runnable(nodes, queued))
             self._recover(db, run_id, nodes, estimates)
             cumulative_cost = self._recorded_cost(db, run_id)
+            # This process holds the database lock for the whole run, so an in-memory copy of the
+            # node rows stays exact; every write below goes to both. Ready nodes (PENDING with every
+            # dependency SUCCEEDED) are kept in database order, which is the order a full scan visits.
+            nodes = self._nodes(db, run_id)
+            order = {name: index for index, name in enumerate(nodes)}
+            names = list(nodes)
+            specs = {name: _decode(row["spec"]) for name, row in nodes.items()}
+            children = {name: [] for name in nodes}
+            waiting = {}
+            for name, spec in specs.items():
+                for dep in spec["deps"]:
+                    children[dep].append(name)
+                waiting[name] = sum(nodes[dep]["status"] != "SUCCEEDED" for dep in spec["deps"])
+            ready = {"task": [], "approval": []}
+            for name, row in nodes.items():
+                if row["status"] == "PENDING" and not waiting[name]:
+                    ready[specs[name]["kind"]].append(order[name])
             futures = {}
             in_flight = dict.fromkeys(limits, 0)
             budget_logged = False
             timeout_logged = False
 
+            def write(node_id, **fields):
+                self._update(db, run_id, node_id, **fields)
+                nodes[node_id].update(fields)
+
+            def timed_out():
+                """Cancel at the deadline and log it once; return whether the deadline has passed."""
+                nonlocal timeout_logged
+                if deadline is None or time.monotonic() < deadline:
+                    return False
+                effective_cancel.set()
+                if not timeout_logged:
+                    self._event(db, run_id, None, "RUN_TIMEOUT", timeout_seconds=timeout_seconds)
+                    db.commit()
+                    timeout_logged = True
+                return True
+
+            def dispatch():
+                """One pass over the ready nodes in database order, as a scan of every node would make.
+
+                Handlers start after the pass commits. An interrupt during the pass starts none: the
+                uncommitted RUNNING marks are rolled back, and committed ones without a handler are
+                recovered, as when an interrupt cut a single dispatch short.
+                """
+                submit = []
+                scan(submit)
+                db.commit()
+                for node_id, attempt, spec, group, inputs in submit:
+                    future = (
+                        pool.submit(handler, spec, inputs, cancel_event=effective_cancel)
+                        if accepts_cancel
+                        else pool.submit(handler, spec, inputs)
+                    )
+                    futures[future] = (node_id, attempt, spec, group)
+
+            def scan(submit):
+                tasks, approvals = ready["task"], sorted(ready["approval"])
+                ready["approval"] = []
+                position = 0
+                # Once every worker is busy or the budget is spent, no further task starts in this
+                # pass, so the rest are not visited one by one; a full scan would only have checked
+                # the deadline at each of them, which happens once before the next approval instead.
+                blocked = False
+                for number, index in enumerate(approvals):
+                    while position < len(tasks) and tasks[position] < index:
+                        if blocked:
+                            if timed_out():
+                                ready["approval"].extend(approvals[number:])
+                                return
+                            break
+                        outcome = start_task(position, submit)
+                        if outcome == "halt":
+                            ready["approval"].extend(approvals[number:])
+                            return
+                        if outcome == "blocked":
+                            blocked = True
+                        elif outcome == "skipped":
+                            position += 1
+                    ask_for_approval(names[index])
+                while position < len(tasks):
+                    if blocked:
+                        timed_out()
+                        return
+                    outcome = start_task(position, submit)
+                    if outcome == "halt":
+                        return
+                    if outcome == "blocked":
+                        blocked = True
+                    elif outcome == "skipped":
+                        position += 1
+
+            def start_task(position, submit):
+                nonlocal budget_logged
+                if timed_out():
+                    return "halt"
+                if max_cost_usd is not None and cumulative_cost >= max_cost_usd:
+                    if not budget_logged:
+                        self._event(db, run_id, None, "BUDGET_REACHED",
+                                    cost_usd=round(cumulative_cost, 6), max_cost_usd=max_cost_usd)
+                        db.commit()
+                        budget_logged = True
+                    return "blocked"
+                if len(futures) + len(submit) >= workers:
+                    return "blocked"
+                node_id = names[ready["task"][position]]
+                spec = specs[node_id]
+                group = _operation(spec)
+                if group in limits:
+                    if in_flight[group] >= limits[group]:
+                        return "skipped"
+                else:
+                    group = None
+                row = nodes[node_id]
+                fingerprint = self._fingerprint(run_id, version, row, spec, nodes)
+                attempt = row["attempt"] + 1
+                write(node_id, status="RUNNING", attempt=attempt, fingerprint=fingerprint, error=None)
+                self._event(db, run_id, node_id, "STARTED", attempt=attempt, fingerprint=fingerprint)
+                del ready["task"][position]
+                inputs = {dep: _decode(nodes[dep]["output"]) for dep in spec["deps"]}
+                submit.append((node_id, attempt, spec, group, inputs))
+                if group is not None:
+                    in_flight[group] += 1
+                return "started"
+
+            def ask_for_approval(node_id):
+                spec, row = specs[node_id], nodes[node_id]
+                fingerprint = self._fingerprint(run_id, version, row, spec, nodes)
+                content = self._approval_content(spec, nodes)
+                rejected_at = self._rejected_revision(db, run_id, node_id, content)
+                if rejected_at is not None:
+                    # A reviewer already turned this exact content down; do not ask again.
+                    error = f"ApprovalRejected: the same content was rejected at revision {rejected_at}"
+                    write(node_id, status="REJECTED", fingerprint=fingerprint, token=None, error=error)
+                    self._event(db, run_id, node_id, "REJECTION_KEPT", fingerprint=fingerprint,
+                                revision=row["revision"], content_sha256=content, rejected_revision=rejected_at)
+                else:
+                    write(node_id, status="AWAITING_APPROVAL", fingerprint=fingerprint, token=_approval_token())
+                    self._event(db, run_id, node_id, "AWAITING_APPROVAL", fingerprint=fingerprint)
+
+            def succeeded(node_id):
+                for child in children[node_id]:
+                    waiting[child] -= 1
+                    if not waiting[child] and nodes[child]["status"] == "PENDING":
+                        bisect.insort(ready[specs[child]["kind"]], order[child])
+
             try:
                 while True:
-                    nodes = self._nodes(db, run_id)
-                    now_timed_out = deadline is not None and time.monotonic() >= deadline
-                    if now_timed_out:
-                        effective_cancel.set()
-                        if not timeout_logged:
-                            self._event(db, run_id, None, "RUN_TIMEOUT", timeout_seconds=timeout_seconds)
-                            db.commit()
-                            timeout_logged = True
-                    halt_dispatch = now_timed_out or effective_cancel.is_set()
-                    for node_id, row in nodes.items():
-                        if halt_dispatch:
-                            break
-                        if row["status"] != "PENDING":
-                            continue
-                        spec = _decode(row["spec"])
-                        if any(nodes[dep]["status"] != "SUCCEEDED" for dep in spec["deps"]):
-                            continue
-                        group = None
-                        if spec["kind"] == "task":
-                            if deadline is not None and time.monotonic() >= deadline:
-                                effective_cancel.set()
-                                if not timeout_logged:
-                                    self._event(db, run_id, None, "RUN_TIMEOUT", timeout_seconds=timeout_seconds)
-                                    db.commit()
-                                    timeout_logged = True
-                                halt_dispatch = True
-                                break
-                            if max_cost_usd is not None and cumulative_cost >= max_cost_usd:
-                                if not budget_logged:
-                                    self._event(
-                                        db,
-                                        run_id,
-                                        None,
-                                        "BUDGET_REACHED",
-                                        cost_usd=round(cumulative_cost, 6),
-                                        max_cost_usd=max_cost_usd,
-                                    )
-                                    db.commit()
-                                    budget_logged = True
-                                continue
-                            if len(futures) >= workers:
-                                continue
-                            operation = spec["inputs"].get("operation")
-                            if isinstance(operation, str) and operation in limits:
-                                if in_flight[operation] >= limits[operation]:
-                                    continue
-                                group = operation
-                        fingerprint = self._fingerprint(run_id, version, row, spec, nodes)
-                        if spec["kind"] == "approval":
-                            content = self._approval_content(spec, nodes)
-                            rejected_at = self._rejected_revision(db, run_id, node_id, content)
-                            if rejected_at is not None:
-                                # A reviewer already turned this exact content down; do not ask again.
-                                error = f"ApprovalRejected: the same content was rejected at revision {rejected_at}"
-                                self._update(db, run_id, node_id, status="REJECTED", fingerprint=fingerprint,
-                                             token=None, error=error)
-                                self._event(db, run_id, node_id, "REJECTION_KEPT", fingerprint=fingerprint,
-                                            revision=row["revision"], content_sha256=content,
-                                            rejected_revision=rejected_at)
-                            else:
-                                token = _approval_token()
-                                self._update(db, run_id, node_id, status="AWAITING_APPROVAL", fingerprint=fingerprint,
-                                             token=token)
-                                self._event(db, run_id, node_id, "AWAITING_APPROVAL", fingerprint=fingerprint)
-                            db.commit()
-                        else:
-                            attempt = row["attempt"] + 1
-                            self._update(db, run_id, node_id, status="RUNNING", attempt=attempt,
-                                         fingerprint=fingerprint, error=None)
-                            self._event(db, run_id, node_id, "STARTED", attempt=attempt, fingerprint=fingerprint)
-                            db.commit()
-                            inputs = {dep: _decode(nodes[dep]["output"]) for dep in spec["deps"]}
-                            future = (
-                                pool.submit(handler, spec, inputs, cancel_event=effective_cancel)
-                                if accepts_cancel
-                                else pool.submit(handler, spec, inputs)
-                            )
-                            futures[future] = (node_id, attempt, spec, group)
-                            if group is not None:
-                                in_flight[group] += 1
+                    if not timed_out() and not effective_cancel.is_set():
+                        dispatch()
                     if not futures:
                         break
                     while True:
                         finished, _ = wait(futures, timeout=0.05, return_when=FIRST_COMPLETED)
                         if finished:
                             break
-                        if deadline is not None and time.monotonic() >= deadline:
-                            effective_cancel.set()
-                            if not timeout_logged:
-                                self._event(db, run_id, None, "RUN_TIMEOUT", timeout_seconds=timeout_seconds)
-                                db.commit()
-                                timeout_logged = True
+                        timed_out()
                     for future in finished:
                         # Record and commit first: an interrupt in between must still find the future.
                         node_id, attempt, spec, group = futures[future]
                         cumulative_cost += self._record_future_outcome(
                             db, run_id, future, node_id, attempt, spec, effective_cancel.is_set(),
-                            estimates.get(spec["inputs"].get("operation")))
+                            estimates.get(_operation(spec)), nodes[node_id])
                         db.commit()
                         del futures[future]
                         if group is not None:
                             in_flight[group] -= 1
-                    if (deadline is not None and time.monotonic() >= deadline) or effective_cancel.is_set():
-                        if deadline is not None and time.monotonic() >= deadline:
-                            effective_cancel.set()
-                            if not timeout_logged:
-                                self._event(db, run_id, None, "RUN_TIMEOUT", timeout_seconds=timeout_seconds)
-                                db.commit()
-                                timeout_logged = True
-                        if not futures:
-                            break
+                        if nodes[node_id]["status"] == "SUCCEEDED":
+                            succeeded(node_id)
+                    if (timed_out() or effective_cancel.is_set()) and not futures:
+                        break
             except KeyboardInterrupt:
                 effective_cancel.set()
                 # Leaving the pool waits for every started handler anyway, so wait here and keep
@@ -723,19 +787,24 @@ class Engine:
             row = self._node(nodes, node_id)
             spec = _decode(row["spec"])
             if _json(spec["inputs"]) != _json(inputs):
+                # Everything downstream of the edited node: a walk over the reversed dependency edges.
+                specs = {name: _decode(other["spec"]) for name, other in nodes.items()}
+                children = {name: [] for name in nodes}
+                for name, other in specs.items():
+                    for dep in other["deps"]:
+                        children[dep].append(name)
                 affected = {node_id}
-                remaining = set(nodes) - affected
-                while True:
-                    added = {name for name in remaining if affected.intersection(_decode(nodes[name]["spec"])["deps"])}
-                    if not added:
-                        break
-                    affected.update(added)
-                    remaining.difference_update(added)
+                frontier = [node_id]
+                while frontier:
+                    for child in children[frontier.pop()]:
+                        if child not in affected:
+                            affected.add(child)
+                            frontier.append(child)
                 if any(nodes[name]["status"] in ("RUNNING", "UNCERTAIN") for name in affected):
                     raise ValueError("resolve in-flight or uncertain external work, or retry it if it is "
                                      "retry-safe, before editing affected nodes")
-                for name in affected:
-                    previous = _decode(nodes[name]["spec"])
+                for name in sorted(affected):
+                    previous = specs[name]
                     if (nodes[name]["status"] == "SUCCEEDED" and previous["kind"] == "task"
                             and not previous["retry_safe"]):
                         raise ValueError(f"editing would repeat completed external work: {name}; start a new run")
