@@ -553,20 +553,46 @@ class Engine:
             def dispatch():
                 """One pass over the ready nodes in database order, as a scan of every node would make.
 
-                Handlers start after the pass commits. An interrupt during the pass starts none: the
-                uncommitted RUNNING marks are rolled back, and committed ones without a handler are
-                recovered, as when an interrupt cut a single dispatch short.
+                Tasks picked in the pass are marked RUNNING, committed and handed to the pool in
+                batches, before each approval and at the end of the pass, so they keep the order of a
+                full scan. An interrupt during the pass starts no picked task: uncommitted marks are
+                rolled back, and committed ones without a handler are recovered, as when an interrupt
+                cut a single dispatch short.
                 """
                 submit = []
                 scan(submit)
+                launch(submit)
                 db.commit()
-                for node_id, attempt, spec, group, inputs in submit:
+
+            def launch(submit):
+                """Start the picked tasks, unless the deadline passed since they were picked.
+
+                Picking writes nothing, so at the deadline the picked tasks simply go back to the ready
+                list, still PENDING with the attempt they had: no handler starts after RUN_TIMEOUT.
+                Return whether the run may go on.
+                """
+                if not submit:
+                    return True
+                if timed_out():
+                    for node_id, _attempt, _spec, group, _inputs, _fingerprint in submit:
+                        bisect.insort(ready["task"], order[node_id])
+                        if group is not None:
+                            in_flight[group] -= 1
+                    submit.clear()
+                    return False
+                for node_id, attempt, _spec, _group, _inputs, fingerprint in submit:
+                    write(node_id, status="RUNNING", attempt=attempt, fingerprint=fingerprint, error=None)
+                    self._event(db, run_id, node_id, "STARTED", attempt=attempt, fingerprint=fingerprint)
+                db.commit()
+                for node_id, attempt, spec, group, inputs, _fingerprint in submit:
                     future = (
                         pool.submit(handler, spec, inputs, cancel_event=effective_cancel)
                         if accepts_cancel
                         else pool.submit(handler, spec, inputs)
                     )
                     futures[future] = (node_id, attempt, spec, group)
+                submit.clear()
+                return True
 
             def scan(submit):
                 tasks, approvals = ready["task"], sorted(ready["approval"])
@@ -580,6 +606,7 @@ class Engine:
                     while position < len(tasks) and tasks[position] < index:
                         if blocked:
                             if timed_out():
+                                launch(submit)
                                 ready["approval"].extend(approvals[number:])
                                 return
                             break
@@ -591,6 +618,10 @@ class Engine:
                             blocked = True
                         elif outcome == "skipped":
                             position += 1
+                    # Tasks before this approval start before it is prepared, as in a full scan.
+                    if not launch(submit):
+                        ready["approval"].extend(approvals[number:])
+                        return
                     ask_for_approval(names[index])
                 while position < len(tasks):
                     if blocked:
@@ -627,12 +658,10 @@ class Engine:
                     group = None
                 row = nodes[node_id]
                 fingerprint = self._fingerprint(run_id, version, row, spec, nodes)
-                attempt = row["attempt"] + 1
-                write(node_id, status="RUNNING", attempt=attempt, fingerprint=fingerprint, error=None)
-                self._event(db, run_id, node_id, "STARTED", attempt=attempt, fingerprint=fingerprint)
                 del ready["task"][position]
                 inputs = {dep: _decode(nodes[dep]["output"]) for dep in spec["deps"]}
-                submit.append((node_id, attempt, spec, group, inputs))
+                # Picked only: launch() writes the RUNNING mark when it starts the handler.
+                submit.append((node_id, row["attempt"] + 1, spec, group, inputs, fingerprint))
                 if group is not None:
                     in_flight[group] += 1
                 return "started"

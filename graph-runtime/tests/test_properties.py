@@ -456,6 +456,78 @@ class NonStringOperationProperties(unittest.TestCase):
         for_all(self, 60, body)
 
 
+class TimeoutDispatchProperties(unittest.TestCase):
+    """Found in review of the linear-time scheduler: tasks picked in one pass were handed to the pool
+    only after the pass ended, so a deadline that passed during the pass (for example while a slow
+    approval was being prepared) still launched them after RUN_TIMEOUT had cancelled the run."""
+
+    def run_recording_launches(self, eng, graph, approval_delay, timeout):
+        launched_after_cancel, launched = [], []
+        real_content = bjm_engine.Engine._approval_content
+
+        def slow_content(spec, nodes):
+            time.sleep(approval_delay)
+            return real_content(spec, nodes)
+
+        class RecordingPool(bjm_engine.ThreadPoolExecutor):
+            def submit(self, fn, spec, inputs, **kwargs):
+                cancel = kwargs.get("cancel_event")
+                launched.append(spec["id"])
+                if cancel is not None and cancel.is_set():
+                    launched_after_cancel.append(spec["id"])
+                return super().submit(fn, spec, inputs, **kwargs)
+
+        def handler(spec, inputs, cancel_event=None):
+            return {"ok": True}
+
+        with patch.object(bjm_engine.Engine, "_approval_content", staticmethod(slow_content)), \
+                patch.object(bjm_engine, "ThreadPoolExecutor", RecordingPool):
+            eng.run("r", handler, workers=4, timeout_seconds=timeout)
+        return launched, launched_after_cancel
+
+    def test_task_approval_task_with_a_slow_approval(self):
+        graph = {"version": "v", "nodes": [
+            {"id": "first", "retry_safe": True},
+            {"id": "gate", "kind": "approval"},
+            {"id": "second", "retry_safe": True},
+        ]}
+        with Workspace() as ws:
+            eng = ws.engine()
+            eng.init("r", graph)
+            launched, late = self.run_recording_launches(eng, graph, 0.1, 0.05)
+            self.assertEqual(late, [])
+            self.assertEqual(launched, ["first"])
+            state, events = check_state_invariants(self, eng, "r")
+            self.assertEqual(state["nodes"]["second"]["status"], "PENDING")
+            self.assertEqual(state["nodes"]["second"]["attempt"], 0)
+            self.assertNotIn("second", [e["node_id"] for e in events if e["event"] == "STARTED"])
+
+    def test_no_handler_is_launched_once_the_run_has_timed_out(self):
+        def body(rng):
+            graph = random_dag(rng, 2, 8, kinds=("task", "task", "approval"))
+            with Workspace() as ws:
+                eng = ws.engine()
+                eng.init("r", graph)
+                launched, late = self.run_recording_launches(
+                    eng, graph, rng.choice((0, 0.005, 0.02)), rng.choice((0.001, 0.01, 0.03)))
+                self.assertEqual(late, [])
+                state, events = check_state_invariants(self, eng, "r")
+                started = [e["node_id"] for e in events if e["event"] == "STARTED"]
+                # Every STARTED mark belongs to a handler that was launched, and none follows RUN_TIMEOUT.
+                self.assertEqual(sorted(started), sorted(launched))
+                names = [e["event"] for e in events]
+                if "RUN_TIMEOUT" in names:
+                    self.assertNotIn("STARTED", names[names.index("RUN_TIMEOUT"):])
+                self.assertNotIn("RUNNING", [n["status"] for n in state["nodes"].values()])
+                # A node picked and then put back runs normally on the next run.
+                state = eng.run("r", echo, 2)
+                for name, node in state["nodes"].items():
+                    self.assertIn(node["status"], TERMINAL + ("AWAITING_APPROVAL", "PENDING"), name)
+                check_state_invariants(self, eng, "r")
+
+        for_all(self, 60, body)
+
+
 class ReviewerCallProperties(unittest.TestCase):
     """v1.13.1: a two-argument runner that also took cancel_event was called with three arguments."""
 
