@@ -4,3 +4,5 @@
 /.gitattributes export-ignore
 /.gitignore export-ignore
 vendor/** linguist-vendored
+/benchmarks export-ignore
+/tools export-ignore

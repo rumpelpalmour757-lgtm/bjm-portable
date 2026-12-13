@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Show that each property test would have caught the bug it is named after.
+
+For every fixed bug listed below, the script copies the repository to a temporary directory,
+puts the old behaviour back into the current code (a small textual patch that must match exactly
+once), runs the property test written for that bug, and records whether it fails and which seeds
+fail. It also runs the same tests on the unpatched copy, which must pass. Nothing in the working
+tree is changed.
+
+    python3 -B tools/mutation_replay.py            # table
+    python3 -B tools/mutation_replay.py --json     # machine-readable
+"""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME_TESTS = "graph-runtime/tests"
+SCRIPT_TESTS = "."
+
+# (bug, release that fixed it, [(file, current text, old text)], (directory, unittest target))
+MUTATIONS = [
+    ("non-string operation leaves a node RUNNING", "this change",
+     [("graph-runtime/engine.py", 'operation = spec["inputs"].get("operation")\n    return operation if isinstance(operation, str) else None',
+       'return spec["inputs"].get("operation")')],
+     (RUNTIME_TESTS, "test_properties.NonStringOperationProperties")),
+    ("approval tokens could start with '-'", "v1.5.1/v1.8.1",
+     [("graph-runtime/engine.py", 'return "bjm_" + secrets.token_urlsafe(24)', "return secrets.token_urlsafe(24)")],
+     (RUNTIME_TESTS, "test_properties.TokenProperties")),
+    ("rejected content was sent for approval again", "v1.9.1",
+     [("graph-runtime/engine.py", "            if isinstance(details, dict) and details.get(\"content_sha256\") == content:\n                return details.get(\"revision\")",
+       "            pass")],
+     (RUNTIME_TESTS, "test_properties.ApprovalProperties")),
+    ("a lone surrogate output was stored as SUCCEEDED", "v1.6",
+     [("graph-runtime/engine.py", '            output.encode("utf-8")\n', "")],
+     (RUNTIME_TESTS, "test_properties.OutputEncodingProperties")),
+    ("InputRejected lost its reason", "v1.8.1",
+     [("graph-runtime/engine.py", 'error = f"InputRejected: {exc}" if state == "REJECTED" else type(exc).__name__',
+       "error = type(exc).__name__")],
+     (RUNTIME_TESTS, "test_properties.InterruptProperties")),
+    ("retry_on_interrupt was ignored after a cancel", "v1.13.1",
+     [("graph-runtime/engine.py", 'return spec["retry_safe"] and spec.get("retry_on_interrupt", True)',
+       'return spec["retry_safe"]')],
+     (RUNTIME_TESTS, "test_properties.InterruptProperties")),
+    ("costs were charged per node, not per attempt", "v1.13.1",
+     [("graph-runtime/engine.py", 'charges[(row["node_id"], details["attempt"])] = cost',
+       'charges[(row["node_id"], 0)] = cost')],
+     (RUNTIME_TESTS, "test_properties.BudgetProperties")),
+    ("per-operation worker limits were not enforced", "v1.10",
+     [("graph-runtime/engine.py", "                    if in_flight[group] >= limits[group]:\n                        return \"skipped\"",
+       "                    if False:\n                        return \"skipped\"")],
+     (RUNTIME_TESTS, "test_properties.WorkerLimitProperties")),
+    ("event cursors were not range-checked", "v1.12.1",
+     [("graph-runtime/engine.py", "if after is not None and (type(after) is not int or not 0 <= after <= SQLITE_MAX_INTEGER):",
+       "if after is not None and type(after) is not int:")],
+     (RUNTIME_TESTS, "test_properties.EventPagingProperties")),
+    ("punctuation-only quotes counted as grounded", "v1.8.1",
+     [("graph-runtime/reviewers.py", '        and any(unicodedata.category(ch)[0] in "LN" for ch in quote)\n', "")],
+     (RUNTIME_TESTS, "test_properties.GroundingProperties")),
+    ("text was encoded after the reviewer process started", "v1.13.1",
+     [("graph-runtime/reviewers.py", 'payload = input_text.encode("utf-8") if input_text is not None else None',
+       "payload = input_text"),
+      ("graph-runtime/reviewers.py", "proc.communicate(input=payload)",
+       'proc.communicate(input=payload.encode("utf-8") if payload is not None else None)')],
+     (RUNTIME_TESTS, "test_properties.SubprocessEncodingProperties")),
+    ("full-width and case variants of a marker slipped through", "v1.5.1",
+     [("scripts/blind_review.py", 'value = unicodedata.normalize("NFKC", value).casefold()', "value = value")],
+     (SCRIPT_TESTS, "tests.test_properties.BlindReviewProperties.test_every_disguised_marker_is_refused")),
+    ("zero-width characters hid a marker", "v1.5.1",
+     [("scripts/blind_review.py", "return tidy_separators(drop_format_characters(value).replace(\"\\\\\", \"/\"))",
+       "return tidy_separators(value.replace(\"\\\\\", \"/\"))")],
+     (SCRIPT_TESTS, "tests.test_properties.BlindReviewProperties.test_every_disguised_marker_is_refused")),
+    ("a file of only a BOM or zero-width characters was not empty", "v1.5.1",
+     [("scripts/blind_review.py", "if not drop_format_characters(value).strip():", "if not value.strip():")],
+     (SCRIPT_TESTS, "tests.test_properties.BlindReviewProperties.test_text_of_only_invisible_characters_or_spaces_is_empty")),
+    ("ballots saved with a BOM were refused", "v1.8.1",
+     [("scripts/check_review_votes.py", 'encoding="utf-8-sig"', 'encoding="utf-8"')],
+     (SCRIPT_TESTS, "tests.test_properties.ReviewVoteProperties.test_a_valid_ballot_is_accepted_with_or_without_a_bom")),
+    ("deeply nested ballots raised instead of invalid_json", "v1.8.1",
+     [("scripts/check_review_votes.py", "    except (ValueError, RecursionError):\n        return \"invalid_json\"",
+       "    except ValueError:\n        return \"invalid_json\"")],
+     (SCRIPT_TESTS, "tests.test_properties.ReviewVoteProperties.test_any_ballot_bytes_give_a_listed_answer_and_never_raise")),
+]
+
+SEED = re.compile(r"\(seed=(\d+)\)")
+
+
+def copy_repository(target):
+    for name in ("graph-runtime", "scripts", "tests"):
+        shutil.copytree(ROOT / name, target / name, ignore=shutil.ignore_patterns("__pycache__", "*.db*"))
+
+
+def run_tests(root, directory, target):
+    completed = subprocess.run([sys.executable, "-B", "-m", "unittest", target], cwd=root / directory,
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
+    output = completed.stdout + completed.stderr
+    return completed.returncode, sorted({int(seed) for seed in SEED.findall(output)}), output
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    rows = []
+    for bug, release, patches, (directory, target) in MUTATIONS:
+        with tempfile.TemporaryDirectory(prefix="bjm-mutation-") as temp:
+            root = Path(temp)
+            copy_repository(root)
+            clean_code, _, clean_output = run_tests(root, directory, target)
+            for path, current, old in patches:
+                file = root / path
+                text = file.read_text(encoding="utf-8")
+                count = text.count(current)
+                if count != 1:
+                    raise SystemExit(f"{bug}: expected one match in {path}, found {count}")
+                file.write_text(text.replace(current, old), encoding="utf-8")
+            code, seeds, output = run_tests(root, directory, target)
+        rows.append({"bug": bug, "fixed_in": release, "test": target, "passes_on_current_code": clean_code == 0,
+                     "fails_with_bug_restored": code != 0, "failing_seeds": seeds,
+                     "summary": output.strip().splitlines()[-1] if output.strip() else ""})
+        if clean_code != 0:
+            print(clean_output, file=sys.stderr)
+        if not args.json:
+            row = rows[-1]
+            shown = ", ".join(map(str, seeds[:8])) + (" ..." if len(seeds) > 8 else "")
+            print(f"{'CAUGHT' if row['fails_with_bug_restored'] and row['passes_on_current_code'] else 'MISSED':6}  "
+                  f"{release:13} {bug} -> {target} | {len(seeds)} failing seeds: {shown or '-'} | {row['summary']}",
+                  flush=True)
+    if args.json:
+        print(json.dumps(rows, indent=2))
+    return 0 if all(row["fails_with_bug_restored"] and row["passes_on_current_code"] for row in rows) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

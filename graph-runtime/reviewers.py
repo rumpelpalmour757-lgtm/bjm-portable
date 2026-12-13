@@ -489,6 +489,8 @@ def register_reviewer(operation, problem_fn, runner_fn, *, cli=None):
 
 def get_reviewer(operation):
     """Return the registered reviewer adapter for an operation, lazy-loading built-ins."""
+    if not isinstance(operation, str):
+        return None  # a list or an object names no reviewer
     if operation == "claude-review" and operation not in _REGISTRY:
         for name in ("claude_review", f"{__package__}.claude_review" if __package__ else ""):
             if name and name in sys.modules:
