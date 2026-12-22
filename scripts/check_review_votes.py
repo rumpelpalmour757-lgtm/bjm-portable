@@ -4,6 +4,16 @@ import argparse
 import json
 from pathlib import Path
 import re
+import sys
+
+
+def _utf8_stdio():
+    for stream, mode in ((sys.stdout, "strict"), (sys.stderr, "replace")):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors=mode)
+            except (AttributeError, OSError, ValueError):
+                pass
 
 
 def unique_keys(pairs):
@@ -68,6 +78,7 @@ def ballot_problem(name, path, digest):
 
 
 def main():
+    _utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path, help="manager's frozen reviewer roster")
     args = parser.parse_args()

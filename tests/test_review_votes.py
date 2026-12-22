@@ -34,7 +34,7 @@ class ReviewVotesTests(unittest.TestCase):
     def run_cli(self, expected):
         result = subprocess.run(
             [sys.executable, "-B", str(PACKAGE / "scripts/check_review_votes.py"), str(self.manifest)],
-            cwd=PACKAGE, capture_output=True, text=True, timeout=10,
+            cwd=PACKAGE, capture_output=True, text=True, encoding="utf-8", timeout=10,
         )
         self.assertEqual(result.returncode, expected, result.stderr)
         return json.loads(result.stdout) if expected != 2 else result.stderr

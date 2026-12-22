@@ -238,7 +238,19 @@ def fingerprint(paths):
     return result
 
 
+def _utf8_stdio():
+    import sys
+
+    for stream, error_mode in ((sys.stdout, "strict"), (sys.stderr, "replace")):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors=error_mode)
+            except (AttributeError, OSError, ValueError):
+                pass
+
+
 def main():
+    _utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     selector = commands.add_parser("route")
