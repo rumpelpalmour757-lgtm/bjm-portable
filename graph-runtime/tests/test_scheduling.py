@@ -135,7 +135,7 @@ class SchedulingTests(unittest.TestCase):
             nodes = runner.run("r", handle, workers=3)["nodes"]
             self.assertEqual(nodes["slow"]["output"], {"quick": True, "failed": True})
 
-    def test_nothing_starts_after_a_cancel_from_outside(self):
+    def test_no_new_pass_starts_after_a_cancel_from_outside(self):
         cancel = Event()
         with tempfile.TemporaryDirectory() as directory:
             runner = engine.Engine(Path(directory) / "workflow.db")

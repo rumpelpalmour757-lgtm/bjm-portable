@@ -4,6 +4,7 @@ Every test names the release whose fix it guards and the input class it ranges o
 seeded random cases from proptools (standard library only); a failure prints its seed.
 """
 
+from fractions import Fraction
 import inspect
 import json
 import math
@@ -201,6 +202,41 @@ class BudgetProperties(unittest.TestCase):
                     check_state_invariants(self, eng, "r")
 
         for_all(self, 80, body)
+
+    def test_costs_too_large_to_add_up_count_as_the_largest_float(self):
+        """v1.14.0: two reported costs that fit a float one by one but not together ended every later run, and with a
+        budget already this one."""
+        largest = sys.float_info.max
+
+        def body(rng):
+            names = [f"t{index}" for index in range(rng.randint(2, 5))]
+            cost = {name: rng.choice((largest, 1.7e308, 1e308, 0.5)) for name in names}
+            fails = {name: rng.random() < 0.5 for name in names}
+
+            def handler(spec, inputs):
+                if fails[spec["id"]]:
+                    error = RuntimeError("billed failure")
+                    error.cost_usd = cost[spec["id"]]
+                    raise error
+                return {"cost_usd": cost[spec["id"]]}
+
+            with Workspace() as ws:
+                eng = ws.engine()
+                eng.init("r", {"version": "v", "nodes": [{"id": name, "retry_safe": True} for name in names]})
+                limit = rng.choice((None, 1, 1e308))
+                for _ in range(2):
+                    try:
+                        nodes = eng.run("r", handler, rng.randint(1, 4), max_cost_usd=limit)["nodes"]
+                    except (OverflowError, ValueError) as error:
+                        self.fail(f"the run ended with {error!r}")
+                charged = sum(Fraction(cost[name]) for name in names if nodes[name]["attempt"])
+                self.assertEqual(recorded_cost(eng, "r"), float(min(charged, Fraction(largest))))
+                if limit is None:
+                    self.assertTrue(all(node["attempt"] for node in nodes.values()))
+                elif charged < limit:
+                    self.assertTrue(all(node["attempt"] for node in nodes.values()), "stopped below the budget")
+
+        for_all(self, 120, body)
 
 
 class InterruptProperties(unittest.TestCase):
@@ -488,14 +524,29 @@ class OutputEncodingProperties(unittest.TestCase):
 
 
 class HandlerOutcomeProperties(unittest.TestCase):
-    """v1.14.0: sys.exit() in a handler, an InputRejected message that is not valid UTF-8 and a cost too large
-    for a float each ended the whole run and left every started node RUNNING; a handler that raised
-    KeyboardInterrupt itself made the run spin for ever."""
+    """v1.14.0: sys.exit() in a handler, an InputRejected message that is not valid UTF-8, a cost too large for a
+    float, an error whose cost_usd cannot be read and a handler that took fields out of its node each ended the
+    whole run and left every started node RUNNING; a handler that raised KeyboardInterrupt itself made the run
+    spin for ever."""
 
     def test_whatever_a_handler_does_settles_its_own_node_and_the_run_goes_on(self):
         class Unreadable(bjm_engine.InputRejected):
             def __str__(self):
                 raise RuntimeError("no text")
+
+        class Unpriced(OSError):
+            @property
+            def cost_usd(self):
+                return {}["usage"]
+
+        # What a handler may do to the node and to the results it is given: they are its own copies.
+        changes = (
+            lambda node, results: None,
+            lambda node, results: node.clear(),
+            lambda node, results: node.pop("inputs"),
+            lambda node, results: node["inputs"].pop("operation", None),
+            lambda node, results: (node.update(retry_safe=not node["retry_safe"]), results.clear()),
+        )
 
         def charged(error, cost):
             error.cost_usd = cost
@@ -513,17 +564,21 @@ class HandlerOutcomeProperties(unittest.TestCase):
                 (KeyboardInterrupt(), "KeyboardInterrupt"),
                 (GeneratorExit(), "GeneratorExit"),
                 (charged(OSError("x"), huge), "OSError"),
+                (Unpriced("x"), "Unpriced"),
                 (bjm_engine.InputRejected(message),
                  "InputRejected: " + "".join(f"\\u{ord(c):04x}" if "\ud800" <= c <= "\udfff" else c for c in message)),
                 (Unreadable(), "InputRejected"),
             )
-            ending = {}
+            ending, change = {}, {}
             for node in graph["nodes"]:
                 node["retry_safe"] = rng.random() < 0.5
+                node["inputs"]["operation"] = "paid"
                 ending[node["id"]] = rng.choice(endings + endings[:1] * 6)
+                change[node["id"]] = rng.choice(changes)
 
             def handler(spec, inputs):
                 value, _ = ending[spec["id"]]
+                change[spec["id"]](spec, inputs)
                 if isinstance(value, BaseException):
                     raise value
                 return value
@@ -537,10 +592,12 @@ class HandlerOutcomeProperties(unittest.TestCase):
                 eng._settle_interrupted = settle
                 for _ in range(2):  # the second run finds nothing left to start
                     try:
-                        state = eng.run("r", handler, workers=rng.randint(1, 4), max_cost_usd=1)
+                        state = eng.run("r", handler, workers=rng.randint(1, 4), max_cost_usd=1,
+                                        cost_estimates={"paid": 0.01}, worker_limits={"paid": rng.randint(1, 3)})
                     except BaseException as error:
                         self.fail(f"the run ended with {error!r}")
                 specs = {node["id"]: node for node in graph["nodes"]}
+                calls = 0
                 for name, node in state["nodes"].items():
                     _, error = ending[name]
                     if any(state["nodes"][dep]["status"] != "SUCCEEDED" for dep in specs[name]["deps"]):
@@ -552,7 +609,9 @@ class HandlerOutcomeProperties(unittest.TestCase):
                     else:
                         want = ("FAILED" if specs[name]["retry_safe"] else "UNCERTAIN", 1, error)
                     self.assertEqual((node["status"], node["attempt"], node["error"]), want, name)
-                self.assertEqual(recorded_cost(eng, "r"), 0)
+                    calls += want[0] not in ("PENDING", "REJECTED")
+                # None of these costs can be read, so every call that may have cost something counts as estimated.
+                self.assertAlmostEqual(recorded_cost(eng, "r"), 0.01 * calls)
                 # A node that is to be changed can be changed, and then runs.
                 for name, node in state["nodes"].items():
                     if node["status"] in ("FAILED", "REJECTED"):

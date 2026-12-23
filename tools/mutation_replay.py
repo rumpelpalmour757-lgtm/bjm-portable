@@ -135,25 +135,36 @@ MUTATIONS = [
     ("a cost too large for a float stopped the run and left its nodes RUNNING", "v1.14.0",
      [("graph-runtime/engine.py", "    except OverflowError:\n        pass", "    except ZeroDivisionError:\n        pass")],
      (RUNTIME_TESTS, "test_properties.HandlerOutcomeProperties")),
+    ("an error whose cost_usd cannot be read stopped the run and left its nodes RUNNING", "v1.14.0",
+     [("graph-runtime/engine.py", '        return _valid_cost(getattr(exc, "cost_usd", None))\n    except Exception:\n',
+       '        return _valid_cost(getattr(exc, "cost_usd", None))\n    except ZeroDivisionError:\n')],
+     (RUNTIME_TESTS, "test_properties.HandlerOutcomeProperties")),
+    ("a handler that changed its node changed the engine's own copy of it", "v1.14.0",
+     [("graph-runtime/engine.py", 'given = _decode(nodes[node_id]["spec"])', "given = spec")],
+     (RUNTIME_TESTS, "test_properties.HandlerOutcomeProperties")),
+    ("costs that do not fit a float together stopped every later run", "v1.14.0",
+     [("graph-runtime/engine.py", "        return math.fsum(costs)\n    except OverflowError:\n",
+       "        return math.fsum(costs)\n    except ZeroDivisionError:\n")],
+     (RUNTIME_TESTS, "test_properties.BudgetProperties")),
     ("a result was saved only with the next write", "guard",
      [("graph-runtime/engine.py", "                        db.commit()\n                        del futures[future]\n                        if group",
        "                        del futures[future]\n                        if group")],
      (RUNTIME_TESTS, "test_scheduling.SchedulingTests.test_a_result_is_saved_while_other_tasks_still_run")),
-    ("a cancel from outside did not stop further tasks from starting", "guard",
+    ("a new pass began after a cancel from outside", "guard",
      [("graph-runtime/engine.py", "if not timed_out() and not effective_cancel.is_set():", "if not timed_out():")],
-     (RUNTIME_TESTS, "test_scheduling.SchedulingTests.test_nothing_starts_after_a_cancel_from_outside")),
-    ("approvals were saved only at the end of a pass", "guard",
-     [("graph-runtime/engine.py", '''"AWAITING_APPROVAL", fingerprint=fingerprint)
-                db.commit()
-''', '''"AWAITING_APPROVAL", fingerprint=fingerprint)
-''')],
-     (RUNTIME_TESTS, "test_scheduling.SchedulingTests.test_an_approval_is_saved_before_the_next_one_is_prepared")),
+     (RUNTIME_TESTS, "test_scheduling.SchedulingTests.test_no_new_pass_starts_after_a_cancel_from_outside")),
     ("the deadline was not checked at tasks that have to wait", "guard",
      [("graph-runtime/engine.py", "if before > passed and timed_out():", "if False:"),
       ("graph-runtime/engine.py", "if len(tasks) > passed:", "if False:")],
      (RUNTIME_TESTS, "test_differential.DifferentialProperties"
                      ".test_same_events_when_the_deadline_passes_while_an_approval_is_prepared")),
-    # The next four were never released: the rewritten scheduler had them while it was being developed.
+    # The next five were never released: the rewritten scheduler had them while it was being developed.
+    ("approvals were saved only at the end of a pass", "v1.14.0 (dev)",
+     [("graph-runtime/engine.py", '''"AWAITING_APPROVAL", fingerprint=fingerprint)
+                db.commit()
+''', '''"AWAITING_APPROVAL", fingerprint=fingerprint)
+''')],
+     (RUNTIME_TESTS, "test_scheduling.SchedulingTests.test_an_approval_is_saved_before_the_next_one_is_prepared")),
     ("picked tasks were started only after the pass, past the deadline too", "v1.14.0 (dev)",
      [("graph-runtime/engine.py", "                    if timed_out():\n                        for node_id, _attempt",
        "                    if False:\n                        for node_id, _attempt"),
@@ -168,16 +179,19 @@ MUTATIONS = [
     ("one interrupt touched every task picked in a pass", "v1.14.0 (dev)",
      [("graph-runtime/engine.py",
        "                    node_id, attempt, spec, group, inputs, fingerprint = submit.pop(0)\n"
+       '                    given = _decode(nodes[node_id]["spec"])  # the handler\'s own copy: it may change it\n'
        '                    write(node_id, status="RUNNING", attempt=attempt, fingerprint=fingerprint, error=None)\n'
        '                    self._event(db, run_id, node_id, "STARTED", attempt=attempt, fingerprint=fingerprint)\n',
        "                    for name, number, _s, _g, _i, mark in submit:\n"
        '                        if nodes[name]["status"] != "RUNNING":\n'
        '                            write(name, status="RUNNING", attempt=number, fingerprint=mark, error=None)\n'
        '                            self._event(db, run_id, name, "STARTED", attempt=number, fingerprint=mark)\n'
-       "                    node_id, attempt, spec, group, inputs, fingerprint = submit.pop(0)\n")],
+       "                    node_id, attempt, spec, group, inputs, fingerprint = submit.pop(0)\n"
+       '                    given = _decode(nodes[node_id]["spec"])\n')],
      (RUNTIME_TESTS, "test_properties.InterruptProperties")),
     ("the deadline was checked before every approval once no task could start", "v1.14.0 (dev)",
-     [("graph-runtime/engine.py", "if before > passed and timed_out():", "if timed_out():")],
+     [("graph-runtime/engine.py", "if before > passed and timed_out():", "if timed_out():"),
+      ("graph-runtime/engine.py", "if len(tasks) > passed:", "if True:")],
      (RUNTIME_TESTS, "test_differential.DifferentialProperties"
                      ".test_same_events_when_the_deadline_passes_while_an_approval_is_prepared")),
 ]

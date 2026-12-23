@@ -15,6 +15,7 @@ import math
 import os
 import secrets
 import sqlite3
+import sys
 import threading
 import time
 
@@ -47,6 +48,22 @@ def _valid_cost(cost):
     except OverflowError:
         pass  # an integer too large for a float
     return None
+
+
+def _raised_cost(exc):
+    """The cost a handler's exception reports, else None: reading it can run code of the handler's author."""
+    try:
+        return _valid_cost(getattr(exc, "cost_usd", None))
+    except Exception:
+        return None
+
+
+def _total_cost(costs):
+    """Their sum; amounts that no longer fit a float together count as the largest float."""
+    try:
+        return math.fsum(costs)
+    except OverflowError:
+        return sys.float_info.max
 
 
 def _node_cost_usd(raw_output):
@@ -426,7 +443,7 @@ class Engine:
         for node_id, row in self._nodes(db, run_id).items():
             if row["status"] == "SUCCEEDED" and (node_id, row["attempt"]) not in charges:
                 charges[(node_id, row["attempt"])] = _node_cost_usd(row["output"])
-        return math.fsum(charges.values())
+        return _total_cost(charges.values())
 
     def _record_future_outcome(self, db, run_id, future, node_id, attempt, spec, interrupted, estimate,
                                mirror=None):
@@ -453,8 +470,7 @@ class Engine:
             # Adapters write InputRejected messages themselves, so they are kept to say what to fix.
             error = _error_text(exc, state == "REJECTED")
             # InputRejected promises no external effect, so no estimate is charged for it.
-            cost = _cost_details(_valid_cost(getattr(exc, "cost_usd", None)),
-                                 None if state == "REJECTED" else estimate)
+            cost = _cost_details(_raised_cost(exc), None if state == "REJECTED" else estimate)
             self._update(db, run_id, node_id, status=state, error=error)
             mirror.update(status=state, error=error)
             self._event(db, run_id, node_id, state, attempt=attempt, error=error, **cost)
@@ -604,13 +620,14 @@ class Engine:
                         submit.clear()
                         return False
                     node_id, attempt, spec, group, inputs, fingerprint = submit.pop(0)
+                    given = _decode(nodes[node_id]["spec"])  # the handler's own copy: it may change it
                     write(node_id, status="RUNNING", attempt=attempt, fingerprint=fingerprint, error=None)
                     self._event(db, run_id, node_id, "STARTED", attempt=attempt, fingerprint=fingerprint)
                     db.commit()
                     future = (
-                        pool.submit(handler, spec, inputs, cancel_event=effective_cancel)
+                        pool.submit(handler, given, inputs, cancel_event=effective_cancel)
                         if accepts_cancel
-                        else pool.submit(handler, spec, inputs)
+                        else pool.submit(handler, given, inputs)
                     )
                     futures[future] = (node_id, attempt, spec, group)
                 return True
@@ -729,9 +746,9 @@ class Engine:
                     for future in finished:
                         # Record and commit first: an interrupt in between must still find the future.
                         node_id, attempt, spec, group = futures[future]
-                        cumulative_cost += self._record_future_outcome(
+                        cumulative_cost = _total_cost((cumulative_cost, self._record_future_outcome(
                             db, run_id, future, node_id, attempt, spec, effective_cancel.is_set(),
-                            estimates.get(_operation(spec)), nodes[node_id])
+                            estimates.get(_operation(spec)), nodes[node_id])))
                         db.commit()
                         del futures[future]
                         if group is not None:
