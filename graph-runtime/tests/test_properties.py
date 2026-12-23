@@ -545,7 +545,8 @@ class HandlerOutcomeProperties(unittest.TestCase):
             lambda node, results: node.clear(),
             lambda node, results: node.pop("inputs"),
             lambda node, results: node["inputs"].pop("operation", None),
-            lambda node, results: (node.update(retry_safe=not node["retry_safe"]), results.clear()),
+            lambda node, results: (node.update(retry_safe=not node["retry_safe"]),
+                                   [result.clear() for result in results.values()], results.clear()),
         )
 
         def charged(error, cost):
@@ -578,10 +579,12 @@ class HandlerOutcomeProperties(unittest.TestCase):
 
             def handler(spec, inputs):
                 value, _ = ending[spec["id"]]
+                # What another node did to the results it was given does not show here.
+                self.assertEqual(inputs, {dep: ending[dep][0] for dep in spec["deps"]})
                 change[spec["id"]](spec, inputs)
                 if isinstance(value, BaseException):
                     raise value
-                return value
+                return dict(value)
 
             def settle(*args):
                 raise AssertionError("an error of the handler was taken for an interrupt of the run")

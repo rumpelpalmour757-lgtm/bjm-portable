@@ -367,10 +367,10 @@
 
         <div class="grid-2" style="margin-bottom:16px;">
           <div class="callout callout-ok">
-            <strong>已实际验证的内容（v1.14.0：Linux 本地；v1.13.1：GitHub Actions 记录）</strong>
+            <strong>已实际验证的内容（v1.14.0：Linux 本地与 GitHub Actions）</strong>
             <ul class="detail-list" style="margin-top:8px;">
-              <li><strong>主套件 69 项</strong>：v1.14.0 在 Linux 本地用 Python 3.10、3.11、3.12、3.13 各全过 69 项（0 跳过）。v1.13.1 当时是 53 项，GitHub Actions 四个作业（run 47111987846）均成功：Ubuntu 各 53 项全过，Windows 跳过 1 项 <code>needs /dev/full</code>。</li>
-              <li><strong>图执行器 128 项</strong>：v1.14.0 在 Linux 本地全过 128 项（0 跳过），其中 43 项是这一版新增的（随机图和小图穷举、和 v1.13.1 的引擎逐条对照、中断与超时）。v1.13.1 当时是 85 项：Ubuntu 各 85 项全过，Windows 跳过 14 项。</li>
+              <li><strong>主套件 69 项</strong>：v1.14.0 在 Linux 本地用 Python 3.10、3.11、3.12、3.13 各全过 69 项（0 跳过）；GitHub Actions 四个作业（run 51268226142）均成功：Ubuntu 各 69 项全过，Windows 跳过 1 项 <code>needs /dev/full</code>。v1.13.1 当时是 53 项。</li>
+              <li><strong>图执行器 128 项</strong>：v1.14.0 在 Linux 本地全过 128 项（0 跳过），其中 43 项是这一版新增的（随机图和小图穷举、和 v1.13.1 的引擎逐条对照、中断与超时）；GitHub Actions 上 Ubuntu 各 128 项全过，Windows 跳过 14 项。v1.13.1 当时是 85 项。</li>
               <li><strong>演示与跨版本库兼容</strong>：<code>demo.py</code> 在 v1.14.0 的 Linux 本地跑通；<code>PRAGMA user_version = 1</code> 不变，继续读 v0.1.9 及更早建出的运行库。</li>
               <li><strong>模块化与链接校验</strong>：<code>references/methods.md</code> 的 26 个 Agent Skills 0.6.19 模块链接在 v1.14.0 逐条核对存在（15 个模块带 20 份共享资料副本），9 个 <code>.sh</code> 在 git 里保留可执行权限位。</li>
             </ul>
@@ -379,7 +379,7 @@
             <strong>尚未验证的内容与明确边界</strong>
             <ul class="detail-list" style="margin-top:8px;">
               <li><strong>真实模型调用未验证</strong>：尚未对真实付费 <code>claude</code> CLI 或真实 <code>codex</code> CLI 执行端到端审稿验证（均为本地模拟 CLI 验证）；真实 Codex CLI 在只读沙箱里能读到哪些本机文件也未验证。</li>
-              <li><strong>Windows 部分验证，macOS 未验证</strong>：v1.14.0 在 GitHub Actions 上的结果：还没有跑，开 PR 以后补记。跳过的部分和 macOS 未验证，也没有在 Windows 真机上运行。</li>
+              <li><strong>Windows 部分验证，macOS 未验证</strong>：v1.14.0 在 GitHub Actions 上跑过 Ubuntu（Python 3.10 / 3.12 / 3.13）和 Windows Server 2025（Python 3.12），四个作业均成功；Windows 上主套件 69 项跳过 1 项、图执行器 128 项跳过 14 项，跳过的部分和 macOS 未验证，也没有在 Windows 真机上运行。</li>
               <li><strong>前后交付质量差异未验证</strong>：采用 BJM 前后对实际写作或工程产出的质量提升尚未做实证对照，需以具体项目的对照试验为准。</li>
               <li><strong>独立性与脚本边界</strong>：v1.14.0 的改动、测试和复核都由 AI 模型的实例完成，复核用的是和改动作者同一个模型的新实例，不是独立第三方评审，也没有第三方人工审计。<code>vendor/</code> 下附带脚本一律未运行。</li>
             </ul>
@@ -399,12 +399,12 @@
               <tr>
                 <td>工作流、盲评与收票测试（<code>tests/</code>）</td>
                 <td><span class="badge badge-ok">Linux 本地 69/69</span></td>
-                <td>v1.14.0 在 Linux 本地（Python 3.10、3.11、3.12、3.13）全过；GitHub Actions 上的结果：还没有跑，开 PR 以后补记。</td>
+                <td>v1.14.0 在 Linux 本地（Python 3.10、3.11、3.12、3.13）全过；GitHub Actions 上 Ubuntu 三个作业 69 项全过，Windows Server 2025 跑 69 项、跳过 1 项 POSIX <code>/dev/full</code> 测试</td>
               </tr>
               <tr>
                 <td>图执行器回归测试（<code>graph-runtime/tests/</code>）</td>
                 <td><span class="badge badge-ok">Linux 本地 128/128</span></td>
-                <td>v1.14.0 在 Linux 本地全过 128 项，含 <code>codex-review</code>、预算记账、中断收尾、审批审计、UTF-8 输出和随机图的规则核对；GitHub Actions 上的结果：还没有跑，开 PR 以后补记。</td>
+                <td>v1.14.0 在 Linux 本地全过 128 项，含 <code>codex-review</code>、预算记账、中断收尾、审批审计、UTF-8 输出和随机图的规则核对；GitHub Actions 上 Ubuntu 三个作业 128 项全过，Windows Server 2025 跑 128 项、跳过 14 项，跳过的部分未验证</td>
               </tr>
               <tr>
                 <td>Claude / Codex 并行审稿接入</td>
@@ -424,7 +424,7 @@
               <tr>
                 <td>Windows 与 macOS 运行环境</td>
                 <td><span class="badge badge-neutral">部分验证</span></td>
-                <td>v1.14.0 的 GitHub Actions 结果：还没有跑，开 PR 以后补记。没有在 Windows 真机上运行，macOS 从未实测</td>
+                <td>v1.14.0 的 GitHub Actions <code>.github/workflows/tests.yml</code> 在 Ubuntu 3 档版本与 Windows Server 2025 上四个作业均成功，Windows 上有 15 项测试跳过；没有在 Windows 真机上运行，macOS 从未实测</td>
               </tr>
               <tr>
                 <td>测试与复核的独立性</td>
