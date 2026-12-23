@@ -1,14 +1,18 @@
-"""Differential check: the engine must log exactly what the engine at a base commit logs.
+"""Differential check: the engine must log exactly what the engine of the last release logs.
 
-The base engine is read from git (BJM_DIFF_BASE, default "main"). Each seed builds a random graph
+The base engine is engine_v0_2_1.py, an unchanged copy of the engine released with v1.13.1; set BJM_DIFF_BASE to
+compare with the engine at another tag or commit instead, read from git. Each seed builds a random graph
 of tasks and approvals, a handler whose outcome depends only on the node, and a random session of
 runs, approvals, rejections, edits and retries with budgets, worker limits and cost estimates. Both
 engines replay the same session; their event logs, final states and raised errors must match once
 approval tokens and timestamps are masked. With one worker the dispatch order is fixed, so the logs
-must be identical event for event. The test is skipped where git or the base commit is missing.
+must be identical event for event. With BJM_DIFF_BASE set, the tests are skipped where git or that commit is
+missing and where it has this very engine, since comparing it with itself would show nothing.
 """
 
+from concurrent.futures import Future
 from contextlib import contextmanager
+import hashlib
 import importlib.util
 import os
 import re
@@ -16,33 +20,41 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from proptools import RUNTIME_DIR, for_all, random_dag
 
 REPEAT_WORK = re.compile(r"^(editing would repeat completed external work: ).*(; start a new run)$")
-BASE = os.environ.get("BJM_DIFF_BASE", "main")
+BASE = os.environ.get("BJM_DIFF_BASE")
+RELEASED = "d547703cbb147a7d7c1123cb618588941ecb8cf403cdc741b107df1f2199f342"  # of engine.py at the tag v1.13.1
 
 
 def _load_base_engine():
+    """The engine to compare with and None, or None and the reason why there is nothing to compare with."""
+    if not BASE:
+        import engine_v0_2_1
+        return engine_v0_2_1, None
     try:
         source = subprocess.run(
             ["git", "-C", str(RUNTIME_DIR), "show", f"{BASE}:graph-runtime/engine.py"],
             check=True, capture_output=True, text=True, encoding="utf-8",
         ).stdout
     except (OSError, subprocess.CalledProcessError):
-        return None
-    directory = tempfile.mkdtemp(prefix="bjm-base-engine-")
-    path = Path(directory) / "engine_base.py"
-    path.write_text(source, encoding="utf-8")
-    spec = importlib.util.spec_from_file_location("bjm_engine_base", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+        return None, f"no engine at {BASE!r} here (git, the tag or the commit is missing)"
+    if source == (RUNTIME_DIR / "engine.py").read_text(encoding="utf-8"):
+        return None, f"the engine at {BASE!r} is the one under test"
+    with tempfile.TemporaryDirectory(prefix="bjm-base-engine-") as directory:
+        path = Path(directory) / "engine_base.py"
+        path.write_text(source, encoding="utf-8")
+        spec = importlib.util.spec_from_file_location("bjm_engine_base", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module, None
 
 
 import engine as new_engine  # noqa: E402
 
-base_engine = _load_base_engine()
+base_engine, no_base = _load_base_engine()
 
 
 def _mask(value):
@@ -126,9 +138,55 @@ def _database():
         yield Path(directory) / "workflow.db"
 
 
-@unittest.skipIf(base_engine is None, f"base engine {BASE!r} not available from git")
+class _DirectPool:
+    """Runs each handler as it is handed over, so both engines find its outcome waiting at the same point."""
+
+    def __init__(self, max_workers):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *error):
+        return False
+
+    def submit(self, handler, *args, **kwargs):
+        future = Future()
+        try:
+            future.set_result(handler(*args, **kwargs))
+        except Exception as error:
+            future.set_exception(error)
+        return future
+
+
+@contextmanager
+def _slow_approvals(module, delays):
+    """A clock for the engine that moves only while an approval is being prepared, by the given time."""
+    class Clock:
+        now = 0.0
+
+        def monotonic(self):
+            return self.now
+
+    clock, prepare = Clock(), module.Engine._approval_content
+
+    def content(spec, nodes):
+        clock.now += delays[spec["id"]]
+        return prepare(spec, nodes)
+
+    with patch.object(module, "time", clock), patch.object(module, "ThreadPoolExecutor", _DirectPool), \
+            patch.object(module, "wait", lambda futures, **options: ([next(iter(futures))], None)), \
+            patch.object(module.Engine, "_approval_content", staticmethod(content)):
+        yield
+
+
+@unittest.skipIf(base_engine is None, no_base)
 class DifferentialProperties(unittest.TestCase):
     def test_same_events_and_states_as_base_engine(self):
+        if not BASE:
+            copy = Path(base_engine.__file__).read_text(encoding="utf-8").encode("utf-8")
+            self.assertEqual(hashlib.sha256(copy).hexdigest(), RELEASED, "the old engine must stay as it was released")
+
         def body(rng):
             session = _session(rng)
             with _database() as old_path, _database() as new_path:
@@ -152,6 +210,48 @@ class DifferentialProperties(unittest.TestCase):
             self.assertEqual(states[1], states[0])
 
         for_all(self, 150, body)
+
+    def test_a_call_that_failed_before_the_deadline_is_stored_as_failed(self):
+        """Found in review before v1.14.0: with every worker busy, the engine looked at the deadline before each
+        approval, so a slow "gate-a" cancelled the run, "gate-b" was not asked for, and "paid", which had failed
+        long before, became UNCERTAIN as if the deadline had cut it off."""
+        graph = {"version": "v", "nodes": [
+            {"id": "paid", "retry_safe": True, "retry_on_interrupt": False}, {"id": "later"},
+            {"id": "gate-a", "kind": "approval"}, {"id": "gate-b", "kind": "approval"}]}
+
+        def handler(spec, inputs):
+            raise RuntimeError("the provider said no")
+
+        for module in (base_engine, new_engine):
+            with self.subTest(engine=module.__name__), _database() as path, \
+                    _slow_approvals(module, {"gate-a": 2, "gate-b": 0}):
+                engine = module.Engine(path)
+                engine.init("r", graph)
+                nodes = engine.run("r", handler, workers=1, timeout_seconds=1)["nodes"]
+                self.assertEqual({name: node["status"] for name, node in nodes.items()},
+                                 {"paid": "FAILED", "later": "PENDING",
+                                  "gate-a": "AWAITING_APPROVAL", "gate-b": "AWAITING_APPROVAL"})
+
+    def test_same_events_when_the_deadline_passes_while_an_approval_is_prepared(self):
+        """The engine looks at the deadline where the base engine did. A look too many cancels the run early: an
+        approval is not asked for, and a call that had failed by then is stored as interrupted, not as failed."""
+        def body(rng):
+            graph, outcome, options, steps = _session(rng)
+            options.update(workers=rng.randint(1, 3), timeout_seconds=rng.choice((0.3, 1, 3)))
+            delays = {node["id"]: rng.choice((0, 0.5, 2)) for node in graph["nodes"]}
+            for node in graph["nodes"]:
+                # Few dependencies, so that several tasks and approvals wait at the same time.
+                node["deps"] = [dep for dep in node["deps"] if rng.random() < 0.2]
+                if node["retry_safe"] and node["kind"] == "task" and rng.random() < 0.5:
+                    node["retry_on_interrupt"] = False
+            logs = []
+            for module in (base_engine, new_engine):
+                with _database() as path, _slow_approvals(module, delays):
+                    logs.append(_replay(module, path, graph, outcome, options, steps))
+            self.assertEqual(logs[1][1], logs[0][1], "event logs differ")
+            self.assertEqual(logs[1][0], logs[0][0], "states or errors differ")
+
+        for_all(self, 300, body)
 
 
 if __name__ == "__main__":

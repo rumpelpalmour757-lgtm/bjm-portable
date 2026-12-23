@@ -15,6 +15,7 @@ import math
 import os
 import secrets
 import sqlite3
+import sys
 import threading
 import time
 
@@ -41,9 +42,28 @@ def _optional_label(value, field):
 
 def _valid_cost(cost):
     """Return cost as a float when it is a finite nonnegative number, else None."""
-    if type(cost) in (int, float) and math.isfinite(float(cost)) and cost >= 0:
-        return float(cost)
+    try:
+        if type(cost) in (int, float) and math.isfinite(float(cost)) and cost >= 0:
+            return float(cost)
+    except OverflowError:
+        pass  # an integer too large for a float
     return None
+
+
+def _raised_cost(exc):
+    """The cost a handler's exception reports, else None: reading it can run code of the handler's author."""
+    try:
+        return _valid_cost(getattr(exc, "cost_usd", None))
+    except Exception:
+        return None
+
+
+def _total_cost(costs):
+    """Their sum; amounts that no longer fit a float together count as the largest float."""
+    try:
+        return math.fsum(costs)
+    except OverflowError:
+        return sys.float_info.max
 
 
 def _node_cost_usd(raw_output):
@@ -86,6 +106,18 @@ def _is_input_rejected(exc):
     return isinstance(exc, InputRejected) or (
         isinstance(exc, ValueError) and type(exc).__name__ == "InputRejected"
     )
+
+
+def _error_text(exc, keep_message):
+    """What is stored for a failed attempt: the exception's type, or InputRejected with its message."""
+    text = type(exc).__name__
+    if keep_message:
+        try:
+            text = f"InputRejected: {exc}"
+        except Exception:
+            text = "InputRejected"  # its message cannot be read
+    # The database holds UTF-8 only, so a lone surrogate (an undecodable file name) is written as \udcxx.
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 SCHEMA = """
@@ -411,25 +443,34 @@ class Engine:
         for node_id, row in self._nodes(db, run_id).items():
             if row["status"] == "SUCCEEDED" and (node_id, row["attempt"]) not in charges:
                 charges[(node_id, row["attempt"])] = _node_cost_usd(row["output"])
-        return math.fsum(charges.values())
+        return _total_cost(charges.values())
 
     def _record_future_outcome(self, db, run_id, future, node_id, attempt, spec, interrupted, estimate,
                                mirror=None):
-        """Store one finished attempt and return the cost charged for it; mirror, if given, follows."""
+        """Store one finished attempt and return the cost charged for it; mirror, if given, follows.
+
+        Whatever the handler returned or raised is the outcome of this node alone. An error let through
+        here would end the whole run and leave every started node RUNNING.
+        """
         mirror = {} if mirror is None else mirror
         try:
-            output = _json(future.result())
-            output.encode("utf-8")
-        except Exception as exc:
+            # exception() hands over what the handler raised, sys.exit() and KeyboardInterrupt included;
+            # result() would raise those two here, as if the run itself had been told to stop.
+            exc = future.exception()
+            if exc is None:
+                output = _json(future.result())
+                output.encode("utf-8")
+        except Exception as unusable:
+            exc = unusable
+        if exc is not None:
             # After a run timeout or an interrupt, retry_on_interrupt decides whether the node may be
             # edited and rerun (FAILED) or must wait for the operator (UNCERTAIN), as it does in _recover.
             safe = _can_retry_interrupted(spec) if interrupted else spec["retry_safe"]
             state = "REJECTED" if _is_input_rejected(exc) else ("FAILED" if safe else "UNCERTAIN")
             # Adapters write InputRejected messages themselves, so they are kept to say what to fix.
-            error = f"InputRejected: {exc}" if state == "REJECTED" else type(exc).__name__
+            error = _error_text(exc, state == "REJECTED")
             # InputRejected promises no external effect, so no estimate is charged for it.
-            cost = _cost_details(_valid_cost(getattr(exc, "cost_usd", None)),
-                                 None if state == "REJECTED" else estimate)
+            cost = _cost_details(_raised_cost(exc), None if state == "REJECTED" else estimate)
             self._update(db, run_id, node_id, status=state, error=error)
             mirror.update(status=state, error=error)
             self._event(db, run_id, node_id, state, attempt=attempt, error=error, **cost)
@@ -553,45 +594,42 @@ class Engine:
             def dispatch():
                 """One pass over the ready nodes in database order, as a scan of every node would make.
 
-                Tasks picked in the pass are marked RUNNING, committed and handed to the pool in
-                batches, before each approval and at the end of the pass, so they keep the order of a
-                full scan. An interrupt during the pass starts no picked task: uncommitted marks are
-                rolled back, and committed ones without a handler are recovered, as when an interrupt
-                cut a single dispatch short.
+                Tasks picked in the pass are handed to the pool before each approval and at the end of
+                the pass, so they keep the order of a full scan. An interrupt during the pass starts no
+                task that is still only picked, and leaves it PENDING.
                 """
                 submit = []
                 scan(submit)
                 launch(submit)
-                db.commit()
 
             def launch(submit):
-                """Start the picked tasks, unless the deadline passed since they were picked.
+                """Start the picked tasks one by one, unless the deadline passed since they were picked.
 
-                Picking writes nothing, so at the deadline the picked tasks simply go back to the ready
-                list, still PENDING with the attempt they had: no handler starts after RUN_TIMEOUT.
+                Each is marked RUNNING and committed just before it is handed to the pool, so an
+                interrupt, a crash or a pool that cannot start a thread catches at most that one task.
+                Picking writes nothing, so at the deadline the rest simply go back to the ready list,
+                still PENDING with the attempt they had: no handler starts after RUN_TIMEOUT.
                 Return whether the run may go on.
                 """
-                if not submit:
-                    return True
-                if timed_out():
-                    for node_id, _attempt, _spec, group, _inputs, _fingerprint in submit:
-                        bisect.insort(ready["task"], order[node_id])
-                        if group is not None:
-                            in_flight[group] -= 1
-                    submit.clear()
-                    return False
-                for node_id, attempt, _spec, _group, _inputs, fingerprint in submit:
+                while submit:
+                    if timed_out():
+                        for node_id, _attempt, _spec, group, _inputs, _fingerprint in submit:
+                            bisect.insort(ready["task"], order[node_id])
+                            if group is not None:
+                                in_flight[group] -= 1
+                        submit.clear()
+                        return False
+                    node_id, attempt, spec, group, inputs, fingerprint = submit.pop(0)
+                    given = _decode(nodes[node_id]["spec"])  # the handler's own copy: it may change it
                     write(node_id, status="RUNNING", attempt=attempt, fingerprint=fingerprint, error=None)
                     self._event(db, run_id, node_id, "STARTED", attempt=attempt, fingerprint=fingerprint)
-                db.commit()
-                for node_id, attempt, spec, group, inputs, _fingerprint in submit:
+                    db.commit()
                     future = (
-                        pool.submit(handler, spec, inputs, cancel_event=effective_cancel)
+                        pool.submit(handler, given, inputs, cancel_event=effective_cancel)
                         if accepts_cancel
-                        else pool.submit(handler, spec, inputs)
+                        else pool.submit(handler, given, inputs)
                     )
                     futures[future] = (node_id, attempt, spec, group)
-                submit.clear()
                 return True
 
             def scan(submit):
@@ -599,16 +637,19 @@ class Engine:
                 ready["approval"] = []
                 position = 0
                 # Once every worker is busy or the budget is spent, no further task starts in this
-                # pass, so the rest are not visited one by one; a full scan would only have checked
-                # the deadline at each of them, which happens once before the next approval instead.
+                # pass, so the rest are not visited one by one. A full scan would only have checked the
+                # deadline at each of them; here one check stands for all that lie between two approvals.
                 blocked = False
+                passed = 0  # once blocked: how many of the tasks a full scan would have come past
                 for number, index in enumerate(approvals):
                     while position < len(tasks) and tasks[position] < index:
                         if blocked:
-                            if timed_out():
+                            before = bisect.bisect_left(tasks, index)
+                            if before > passed and timed_out():
                                 launch(submit)
                                 ready["approval"].extend(approvals[number:])
                                 return
+                            passed = before
                             break
                         outcome = start_task(position, submit)
                         if outcome == "halt":
@@ -616,6 +657,7 @@ class Engine:
                             return
                         if outcome == "blocked":
                             blocked = True
+                            passed = position + 1
                         elif outcome == "skipped":
                             position += 1
                     # Tasks before this approval start before it is prepared, as in a full scan.
@@ -625,13 +667,15 @@ class Engine:
                     ask_for_approval(names[index])
                 while position < len(tasks):
                     if blocked:
-                        timed_out()
+                        if len(tasks) > passed:
+                            timed_out()
                         return
                     outcome = start_task(position, submit)
                     if outcome == "halt":
                         return
                     if outcome == "blocked":
                         blocked = True
+                        passed = position + 1
                     elif outcome == "skipped":
                         position += 1
 
@@ -680,6 +724,7 @@ class Engine:
                 else:
                     write(node_id, status="AWAITING_APPROVAL", fingerprint=fingerprint, token=_approval_token())
                     self._event(db, run_id, node_id, "AWAITING_APPROVAL", fingerprint=fingerprint)
+                db.commit()
 
             def succeeded(node_id):
                 for child in children[node_id]:
@@ -701,9 +746,9 @@ class Engine:
                     for future in finished:
                         # Record and commit first: an interrupt in between must still find the future.
                         node_id, attempt, spec, group = futures[future]
-                        cumulative_cost += self._record_future_outcome(
+                        cumulative_cost = _total_cost((cumulative_cost, self._record_future_outcome(
                             db, run_id, future, node_id, attempt, spec, effective_cancel.is_set(),
-                            estimates.get(_operation(spec)), nodes[node_id])
+                            estimates.get(_operation(spec)), nodes[node_id])))
                         db.commit()
                         del futures[future]
                         if group is not None:

@@ -2,6 +2,7 @@ import importlib.util
 from pathlib import Path
 import tempfile
 from threading import Event
+import time
 import unittest
 from unittest.mock import patch
 
@@ -108,6 +109,66 @@ class SchedulingTests(unittest.TestCase):
             events = runner.events("both")
             self.assertEqual(peak_in_flight(events, reviews + local), 2)
             self.assertEqual(peak_in_flight(events, reviews), 1)
+
+    def recorded(self, runner, node, status):
+        """Wait until another connection sees the node in this state; a crash now would leave it so."""
+        deadline = time.monotonic() + 10
+        while runner.status("r")["nodes"][node]["status"] != status:
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.005)
+        return True
+
+    def test_a_result_is_saved_while_other_tasks_still_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = engine.Engine(Path(directory) / "workflow.db")
+            runner.init("r", {"version": "v", "nodes": [{"id": "quick"}, {"id": "failed"}, {"id": "slow"}]})
+
+            def handle(spec, inputs):
+                if spec["id"] == "failed":
+                    raise OSError("simulated failure")
+                if spec["id"] == "quick":
+                    return {}
+                return {"quick": self.recorded(runner, "quick", "SUCCEEDED"),
+                        "failed": self.recorded(runner, "failed", "UNCERTAIN")}
+
+            nodes = runner.run("r", handle, workers=3)["nodes"]
+            self.assertEqual(nodes["slow"]["output"], {"quick": True, "failed": True})
+
+    def test_no_new_pass_starts_after_a_cancel_from_outside(self):
+        cancel = Event()
+        with tempfile.TemporaryDirectory() as directory:
+            runner = engine.Engine(Path(directory) / "workflow.db")
+            runner.init("r", {"version": "v", "nodes": [
+                {"id": "first"}, {"id": "slow"}, {"id": "later"}, {"id": "gate", "kind": "approval", "deps": ["first"]}]})
+
+            def handle(spec, inputs):
+                if spec["id"] == "first":
+                    cancel.set()
+                    return {}
+                # The scheduler has a free worker, a waiting task and an approval, and looks for work again.
+                return {"first": self.recorded(runner, "first", "SUCCEEDED")}
+
+            nodes = runner.run("r", handle, workers=2, cancel_event=cancel)["nodes"]
+            self.assertEqual(nodes["slow"]["output"], {"first": True})
+            self.assertEqual({node: (nodes[node]["status"], nodes[node]["attempt"]) for node in ("later", "gate")},
+                             {"later": ("PENDING", 0), "gate": ("PENDING", 0)})
+
+    def test_an_approval_is_saved_before_the_next_one_is_prepared(self):
+        gates = [f"gate-{index}" for index in range(4)]
+        prepare, seen = engine.Engine._approval_content, {}
+        with tempfile.TemporaryDirectory() as directory:
+            runner = engine.Engine(Path(directory) / "workflow.db")
+            runner.init("r", {"version": "v", "nodes": [{"id": gate, "kind": "approval"} for gate in gates]})
+
+            def content(spec, nodes):
+                saved = runner.status("r")["nodes"]
+                seen[spec["id"]] = [gate for gate in gates if saved[gate]["status"] == "AWAITING_APPROVAL"]
+                return prepare(spec, nodes)
+
+            with patch.object(engine.Engine, "_approval_content", staticmethod(content)):
+                runner.run("r", lambda spec, inputs: None)
+        self.assertEqual(seen, {gate: gates[:index] for index, gate in enumerate(gates)})
 
     def test_invalid_worker_limits_stop_before_the_database_changes(self):
         graph = {"version": "invalid", "nodes": [{"id": "review", "inputs": {"operation": "claude-review"}}]}

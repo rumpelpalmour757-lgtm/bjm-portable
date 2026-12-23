@@ -12,6 +12,7 @@ import random
 import sqlite3
 import sys
 import tempfile
+import unittest
 
 RUNTIME_DIR = Path(__file__).resolve().parents[1]
 if str(RUNTIME_DIR) not in sys.path:
@@ -62,20 +63,40 @@ def downstream(graph, start):
 
 
 class Workspace:
-    """A temporary database directory that removes itself."""
+    """A temporary database directory that removes itself.
+
+    Every run left in it must satisfy check_state_invariants at the end, unless the test failed anyway or set a
+    status by hand."""
 
     def __enter__(self):
         self._directory = tempfile.TemporaryDirectory()
         self.path = Path(self._directory.name) / "workflow.db"
+        self.by_hand = False
         return self
 
-    def __exit__(self, *exc):
-        self._directory.cleanup()
+    def __exit__(self, error, *rest):
+        try:
+            if error is None and not self.by_hand:
+                for run_id in self.runs():
+                    check_state_invariants(unittest.TestCase(), self.engine(), run_id)
+        finally:
+            self._directory.cleanup()
+
+    def runs(self):
+        """The runs in the database; none when the test made no database or left a file that is not one."""
+        if not self.path.is_file():
+            return []
+        with closing(sqlite3.connect(self.path)) as db:
+            try:
+                return [row[0] for row in db.execute("SELECT id FROM runs")]
+            except sqlite3.Error:
+                return []
 
     def engine(self, **kwargs):
         return bjm_engine.Engine(self.path, **kwargs)
 
     def set_status(self, run_id, node_id, status):
+        self.by_hand = True
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("UPDATE nodes SET status = ? WHERE run_id = ? AND id = ?", (status, run_id, node_id))
 

@@ -4,16 +4,19 @@ Every test names the release whose fix it guards and the input class it ranges o
 seeded random cases from proptools (standard library only); a failure prints its seed.
 """
 
+from fractions import Fraction
 import inspect
 import json
 import math
 import string
+import subprocess
+import sys
 import threading
 import time
 import unittest
 from unittest.mock import patch
 
-from proptools import (TERMINAL, Workspace, bjm_engine, check_state_invariants, for_all,
+from proptools import (RUNTIME_DIR, TERMINAL, Workspace, bjm_engine, check_state_invariants, for_all,
                        random_dag, recorded_cost)
 
 import claude_review  # noqa: E402
@@ -200,6 +203,41 @@ class BudgetProperties(unittest.TestCase):
 
         for_all(self, 80, body)
 
+    def test_costs_too_large_to_add_up_count_as_the_largest_float(self):
+        """v1.14.0: two reported costs that fit a float one by one but not together ended every later run, and with a
+        budget already this one."""
+        largest = sys.float_info.max
+
+        def body(rng):
+            names = [f"t{index}" for index in range(rng.randint(2, 5))]
+            cost = {name: rng.choice((largest, 1.7e308, 1e308, 0.5)) for name in names}
+            fails = {name: rng.random() < 0.5 for name in names}
+
+            def handler(spec, inputs):
+                if fails[spec["id"]]:
+                    error = RuntimeError("billed failure")
+                    error.cost_usd = cost[spec["id"]]
+                    raise error
+                return {"cost_usd": cost[spec["id"]]}
+
+            with Workspace() as ws:
+                eng = ws.engine()
+                eng.init("r", {"version": "v", "nodes": [{"id": name, "retry_safe": True} for name in names]})
+                limit = rng.choice((None, 1, 1e308))
+                for _ in range(2):
+                    try:
+                        nodes = eng.run("r", handler, rng.randint(1, 4), max_cost_usd=limit)["nodes"]
+                    except (OverflowError, ValueError) as error:
+                        self.fail(f"the run ended with {error!r}")
+                charged = sum(Fraction(cost[name]) for name in names if nodes[name]["attempt"])
+                self.assertEqual(recorded_cost(eng, "r"), float(min(charged, Fraction(largest))))
+                if limit is None:
+                    self.assertTrue(all(node["attempt"] for node in nodes.values()))
+                elif charged < limit:
+                    self.assertTrue(all(node["attempt"] for node in nodes.values()), "stopped below the budget")
+
+        for_all(self, 120, body)
+
 
 class InterruptProperties(unittest.TestCase):
     """v1.13.1: a cancelled paid call with retry_on_interrupt false became FAILED, not UNCERTAIN."""
@@ -243,6 +281,59 @@ class InterruptProperties(unittest.TestCase):
                     self.assertEqual(outcome["details"]["cost_usd"], estimate)
 
         for_all(self, 150, body)
+
+    def test_an_interrupt_during_dispatch_touches_only_the_task_being_handed_over(self):
+        """Found in review before v1.14.0: the linear-time scheduler marked every task picked in a pass as
+        started before it handed over the first, so one Ctrl-C, or a pool that could not start a thread, left
+        as many UNCERTAIN nodes as there are workers although their handlers never ran."""
+        def body(rng):
+            graph = random_dag(rng, 1, 8, kinds=("task", "task", "approval"))
+            specs = {node["id"]: node for node in graph["nodes"]}
+            for node in graph["nodes"]:
+                node["retry_safe"] = node["kind"] == "task" and rng.random() < 0.5
+            cut_at, workers = rng.randint(1, 6), rng.randint(1, 6)
+            error = rng.choice((KeyboardInterrupt, RuntimeError))
+            launched, ran = [], []
+
+            class InterruptedPool(bjm_engine.ThreadPoolExecutor):
+                def submit(self, fn, spec, inputs, **kwargs):
+                    launched.append(spec["id"])
+                    if len(launched) == cut_at:
+                        raise error("cut off")
+                    return super().submit(fn, spec, inputs, **kwargs)
+
+            def handler(spec, inputs):
+                ran.append(spec["id"])
+                return {"ok": True}
+
+            with Workspace() as ws:
+                eng = ws.engine()
+                eng.init("r", graph)
+                with patch.object(bjm_engine, "ThreadPoolExecutor", InterruptedPool):
+                    try:
+                        eng.run("r", handler, workers=workers)
+                    except error:
+                        pass
+                    else:
+                        self.assertLess(len(launched), cut_at)
+                        return
+                state, _ = check_state_invariants(self, eng, "r")
+                for name, node in state["nodes"].items():
+                    if name in launched and error is RuntimeError:
+                        # Not settled on the way out: the next run recovers what was started.
+                        self.assertIn((node["status"], node["attempt"]), (("RUNNING", 1), ("SUCCEEDED", 1)))
+                        continue
+                    if name == launched[-1]:
+                        want = ("PENDING" if specs[name]["retry_safe"] else "UNCERTAIN", 1)
+                    elif name in ran:
+                        want = ("SUCCEEDED", 1)
+                    elif specs[name]["kind"] == "approval" and node["status"] == "AWAITING_APPROVAL":
+                        continue
+                    else:
+                        want = ("PENDING", 0)
+                    self.assertEqual((node["status"], node["attempt"]), want, name)
+
+        for_all(self, 200, body)
 
 
 class RetryProperties(unittest.TestCase):
@@ -395,7 +486,8 @@ class WorkerLimitProperties(unittest.TestCase):
         for_all(self, 80, body)
 
     def test_malformed_limits_are_refused_before_anything_runs(self):
-        malformed = ([("a", 1)], "a", 3, {"a": 0}, {"a": -2}, {"a": True}, {"a": 1.5}, {"a": "2"}, {1: 1})
+        malformed = ([("a", 1)], "a", 3, [], (), "", 0, False,
+                     {"a": 0}, {"a": -2}, {"a": True}, {"a": 1.5}, {"a": "2"}, {1: 1})
 
         def body(rng):
             started = []
@@ -431,6 +523,109 @@ class OutputEncodingProperties(unittest.TestCase):
         for_all(self, 120, body)
 
 
+class HandlerOutcomeProperties(unittest.TestCase):
+    """v1.14.0: sys.exit() in a handler, an InputRejected message that is not valid UTF-8, a cost too large for a
+    float, an error whose cost_usd cannot be read and a handler that took fields out of its node each ended the
+    whole run and left every started node RUNNING; a handler that raised KeyboardInterrupt itself made the run
+    spin for ever."""
+
+    def test_whatever_a_handler_does_settles_its_own_node_and_the_run_goes_on(self):
+        class Unreadable(bjm_engine.InputRejected):
+            def __str__(self):
+                raise RuntimeError("no text")
+
+        class Unpriced(OSError):
+            @property
+            def cost_usd(self):
+                return {}["usage"]
+
+        # What a handler may do to the node and to the results it is given: they are its own copies.
+        changes = (
+            lambda node, results: None,
+            lambda node, results: node.clear(),
+            lambda node, results: node.pop("inputs"),
+            lambda node, results: node["inputs"].pop("operation", None),
+            lambda node, results: (node.update(retry_safe=not node["retry_safe"]),
+                                   [result.clear() for result in results.values()], results.clear()),
+        )
+
+        def charged(error, cost):
+            error.cost_usd = cost
+            return error
+
+        def body(rng):
+            graph = random_dag(rng, 1, 7)
+            message = random_text(rng, MIXED) + rng.choice(("", "\udcff.txt", "\ud800", "\x00"))
+            huge = rng.choice((1, -1)) * 10 ** rng.randint(309, 4000)
+            # What a handler can end with: the value it returns or the error it raises, and what is stored for it.
+            endings = (
+                ({"ok": True}, None),
+                ({"cost_usd": huge}, None),
+                (SystemExit(rng.choice((None, 0, 3, "stop"))), "SystemExit"),
+                (KeyboardInterrupt(), "KeyboardInterrupt"),
+                (GeneratorExit(), "GeneratorExit"),
+                (charged(OSError("x"), huge), "OSError"),
+                (Unpriced("x"), "Unpriced"),
+                (bjm_engine.InputRejected(message),
+                 "InputRejected: " + "".join(f"\\u{ord(c):04x}" if "\ud800" <= c <= "\udfff" else c for c in message)),
+                (Unreadable(), "InputRejected"),
+            )
+            ending, change = {}, {}
+            for node in graph["nodes"]:
+                node["retry_safe"] = rng.random() < 0.5
+                node["inputs"]["operation"] = "paid"
+                ending[node["id"]] = rng.choice(endings + endings[:1] * 6)
+                change[node["id"]] = rng.choice(changes)
+
+            def handler(spec, inputs):
+                value, _ = ending[spec["id"]]
+                # What another node did to the results it was given does not show here.
+                self.assertEqual(inputs, {dep: ending[dep][0] for dep in spec["deps"]})
+                change[spec["id"]](spec, inputs)
+                if isinstance(value, BaseException):
+                    raise value
+                return dict(value)
+
+            def settle(*args):
+                raise AssertionError("an error of the handler was taken for an interrupt of the run")
+
+            with Workspace() as ws:
+                eng = ws.engine()
+                eng.init("r", graph)
+                eng._settle_interrupted = settle
+                for _ in range(2):  # the second run finds nothing left to start
+                    try:
+                        state = eng.run("r", handler, workers=rng.randint(1, 4), max_cost_usd=1,
+                                        cost_estimates={"paid": 0.01}, worker_limits={"paid": rng.randint(1, 3)})
+                    except BaseException as error:
+                        self.fail(f"the run ended with {error!r}")
+                specs = {node["id"]: node for node in graph["nodes"]}
+                calls = 0
+                for name, node in state["nodes"].items():
+                    _, error = ending[name]
+                    if any(state["nodes"][dep]["status"] != "SUCCEEDED" for dep in specs[name]["deps"]):
+                        want = ("PENDING", 0, None)
+                    elif error is None:
+                        want = ("SUCCEEDED", 1, None)
+                    elif error.startswith("InputRejected"):
+                        want = ("REJECTED", 1, error)
+                    else:
+                        want = ("FAILED" if specs[name]["retry_safe"] else "UNCERTAIN", 1, error)
+                    self.assertEqual((node["status"], node["attempt"], node["error"]), want, name)
+                    calls += want[0] not in ("PENDING", "REJECTED")
+                # None of these costs can be read, so every call that may have cost something counts as estimated.
+                self.assertAlmostEqual(recorded_cost(eng, "r"), 0.01 * calls)
+                # A node that is to be changed can be changed, and then runs.
+                for name, node in state["nodes"].items():
+                    if node["status"] in ("FAILED", "REJECTED"):
+                        ending[name] = endings[0]
+                        eng.edit("r", name, {"value": "changed"})
+                        self.assertEqual(eng.run("r", handler)["nodes"][name]["status"], "SUCCEEDED")
+                        break
+
+        for_all(self, 200, body)
+
+
 class NonStringOperationProperties(unittest.TestCase):
     """Counterexample found while writing these tests: an unhashable inputs.operation (a list or an
     object) crashed run() after the handler had started, leaving the node RUNNING for good, and made
@@ -455,11 +650,31 @@ class NonStringOperationProperties(unittest.TestCase):
 
         for_all(self, 60, body)
 
+    def test_the_command_line_rejects_the_node_and_goes_on_after_an_edit(self):
+        """init and run end normally, the node is REJECTED, and once its inputs are edited the run finishes."""
+        for operation in (["x"], {"k": 1}):
+            with self.subTest(operation=operation), Workspace() as ws:
+                graph = ws.path.with_name("graph.json")
+                graph.write_text(json.dumps({"version": "v", "nodes": [
+                    {"id": "a", "inputs": {"operation": operation, "text": "hi"}}, {"id": "b", "deps": ["a"], "inputs": {"text": "hi"}}]}),
+                    encoding="utf-8")
+
+                def command(*arguments):
+                    result = subprocess.run([sys.executable, "-B", str(RUNTIME_DIR / "workflow.py"), "--db", str(ws.path),
+                                             "--run-id", "r", *arguments], capture_output=True, encoding="utf-8", timeout=60)
+                    self.assertEqual((result.returncode, result.stderr), (0, ""), arguments)
+                    return [node["status"] for node in json.loads(result.stdout)["nodes"].values()]
+
+                self.assertEqual(command("init", str(graph)), ["PENDING", "PENDING"])
+                self.assertEqual(command("run"), ["REJECTED", "PENDING"])
+                command("edit", "a", json.dumps({"operation": "draft", "text": "hi"}))
+                self.assertEqual(command("run"), ["SUCCEEDED", "SUCCEEDED"])
+
 
 class TimeoutDispatchProperties(unittest.TestCase):
-    """Found in review of the linear-time scheduler: tasks picked in one pass were handed to the pool
-    only after the pass ended, so a deadline that passed during the pass (for example while a slow
-    approval was being prepared) still launched them after RUN_TIMEOUT had cancelled the run."""
+    """Found in review of the linear-time scheduler, before it was released: tasks picked in one pass were
+    handed to the pool only after the pass ended, so a deadline that passed during the pass (for example while
+    a slow approval was being prepared) still launched them after RUN_TIMEOUT had cancelled the run."""
 
     def run_recording_launches(self, eng, graph, approval_delay, timeout):
         launched_after_cancel, launched = [], []
@@ -494,7 +709,8 @@ class TimeoutDispatchProperties(unittest.TestCase):
         with Workspace() as ws:
             eng = ws.engine()
             eng.init("r", graph)
-            launched, late = self.run_recording_launches(eng, graph, 0.1, 0.05)
+            # Half a second is ample for the first launch even on a stalled machine; the approval takes twice that.
+            launched, late = self.run_recording_launches(eng, graph, 1.0, 0.5)
             self.assertEqual(late, [])
             self.assertEqual(launched, ["first"])
             state, events = check_state_invariants(self, eng, "r")
@@ -526,6 +742,56 @@ class TimeoutDispatchProperties(unittest.TestCase):
                 check_state_invariants(self, eng, "r")
 
         for_all(self, 60, body)
+
+
+    def test_no_task_starts_late_wherever_the_deadline_falls(self):
+        """A clock that moves only while the engine works on a node: the deadline also falls between picking a
+        task and starting it, which real time hits only by chance. The task then stays PENDING, untouched."""
+        def body(rng):
+            graph = random_dag(rng, 2, 8, kinds=("task", "task", "approval"))
+            for node in graph["nodes"]:
+                node["inputs"]["operation"] = rng.choice(("a", "b"))
+            timeout, late, launched = rng.uniform(0.5, 8), [], []
+
+            class Clock:
+                now = 0.0
+
+                def monotonic(self):
+                    return self.now
+
+            clock = Clock()
+            real_fingerprint = bjm_engine.Engine._fingerprint
+
+            def slow_fingerprint(*args):
+                clock.now += rng.choice((0, 0, 0.5, 2))
+                return real_fingerprint(*args)
+
+            class RecordingPool(bjm_engine.ThreadPoolExecutor):
+                def submit(self, fn, spec, inputs, **kwargs):
+                    launched.append(spec["id"])
+                    if clock.now >= timeout:
+                        late.append(spec["id"])
+                    return super().submit(fn, spec, inputs, **kwargs)
+
+            with Workspace() as ws:
+                eng = ws.engine()
+                eng.init("r", graph)
+                with patch.object(bjm_engine, "time", clock), \
+                        patch.object(bjm_engine.Engine, "_fingerprint", staticmethod(slow_fingerprint)), \
+                        patch.object(bjm_engine, "ThreadPoolExecutor", RecordingPool):
+                    eng.run("r", echo, workers=rng.randint(1, 4), worker_limits=rng.choice((None, {"a": 1})),
+                            timeout_seconds=timeout)
+                self.assertEqual(late, [])
+                state, events = check_state_invariants(self, eng, "r")
+                names = [event["event"] for event in events]
+                self.assertEqual([event["node_id"] for event in events if event["event"] == "STARTED"], launched)
+                if "RUN_TIMEOUT" in names:
+                    self.assertNotIn("STARTED", names[names.index("RUN_TIMEOUT"):])
+                for name, node in state["nodes"].items():
+                    if name not in launched and node["status"] == "PENDING":
+                        self.assertEqual(node["attempt"], 0, name)
+
+        for_all(self, 200, body)
 
 
 class ReviewerCallProperties(unittest.TestCase):

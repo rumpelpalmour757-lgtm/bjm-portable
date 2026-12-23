@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Show that each property test would have caught the bug it is named after.
 
-For every fixed bug listed below, the script copies the repository to a temporary directory,
-puts the old behaviour back into the current code (a small textual patch that must match exactly
-once), runs the property test written for that bug, and records whether it fails and which seeds
-fail. It also runs the same tests on the unpatched copy, which must pass. Nothing in the working
+For every fixed bug listed below, and for a few checks that never failed on record (marked "guard"), the
+script copies the repository to a temporary directory, puts the old behaviour back into the current code
+(a small textual patch that must match exactly once), runs the property test written for that bug, and
+records whether it fails and which seeds fail. It also runs the same tests on the unpatched copy, which must pass. Nothing in the working
 tree is changed.
 
     python3 -B tools/mutation_replay.py            # table
@@ -25,10 +25,15 @@ RUNTIME_TESTS = "graph-runtime/tests"
 SCRIPT_TESTS = "."
 
 # (bug, release that fixed it, [(file, current text, old text)], (directory, unittest target))
+MARKERS = "tests.test_properties.BlindReviewProperties.test_every_disguised_marker_is_refused"
 MUTATIONS = [
-    ("non-string operation leaves a node RUNNING", "this change",
+    ("non-string operation leaves a node RUNNING", "v1.14.0",
      [("graph-runtime/engine.py", 'operation = spec["inputs"].get("operation")\n    return operation if isinstance(operation, str) else None',
        'return spec["inputs"].get("operation")')],
+     (RUNTIME_TESTS, "test_properties.NonStringOperationProperties")),
+    ("the run command crashed on a non-string operation", "v1.14.0",
+     [("graph-runtime/workflow.py", '{op for op in (node["inputs"].get("operation") for node in runnable) if isinstance(op, str)}',
+       '{node["inputs"].get("operation") for node in runnable}')],
      (RUNTIME_TESTS, "test_properties.NonStringOperationProperties")),
     ("approval tokens could start with '-'", "v1.5.1/v1.8.1",
      [("graph-runtime/engine.py", 'return "bjm_" + secrets.token_urlsafe(24)', "return secrets.token_urlsafe(24)")],
@@ -37,12 +42,11 @@ MUTATIONS = [
      [("graph-runtime/engine.py", "            if isinstance(details, dict) and details.get(\"content_sha256\") == content:\n                return details.get(\"revision\")",
        "            pass")],
      (RUNTIME_TESTS, "test_properties.ApprovalProperties")),
-    ("a lone surrogate output was stored as SUCCEEDED", "v1.6",
-     [("graph-runtime/engine.py", '            output.encode("utf-8")\n', "")],
+    ("an output with a lone surrogate stopped the run and left the node RUNNING", "v1.8.1",
+     [("graph-runtime/engine.py", '                output.encode("utf-8")\n', "")],
      (RUNTIME_TESTS, "test_properties.OutputEncodingProperties")),
     ("InputRejected lost its reason", "v1.8.1",
-     [("graph-runtime/engine.py", 'error = f"InputRejected: {exc}" if state == "REJECTED" else type(exc).__name__',
-       "error = type(exc).__name__")],
+     [("graph-runtime/engine.py", 'error = _error_text(exc, state == "REJECTED")', "error = _error_text(exc, False)")],
      (RUNTIME_TESTS, "test_properties.InterruptProperties")),
     ("retry_on_interrupt was ignored after a cancel", "v1.13.1",
      [("graph-runtime/engine.py", 'return spec["retry_safe"] and spec.get("retry_on_interrupt", True)',
@@ -52,11 +56,15 @@ MUTATIONS = [
      [("graph-runtime/engine.py", 'charges[(row["node_id"], details["attempt"])] = cost',
        'charges[(row["node_id"], 0)] = cost')],
      (RUNTIME_TESTS, "test_properties.BudgetProperties")),
-    ("per-operation worker limits were not enforced", "v1.10",
+    ("per-operation worker limits were not enforced", "guard",
      [("graph-runtime/engine.py", "                    if in_flight[group] >= limits[group]:\n                        return \"skipped\"",
        "                    if False:\n                        return \"skipped\"")],
      (RUNTIME_TESTS, "test_properties.WorkerLimitProperties")),
-    ("event cursors were not range-checked", "v1.12.1",
+    ("a list of pairs was taken for a mapping of limits", "v1.10.1",
+     [("graph-runtime/engine.py", "limits = {} if worker_limits is None else worker_limits",
+       "limits = dict(worker_limits or {})")],
+     (RUNTIME_TESTS, "test_properties.WorkerLimitProperties")),
+    ("event cursors were not range-checked", "guard",
      [("graph-runtime/engine.py", "if after is not None and (type(after) is not int or not 0 <= after <= SQLITE_MAX_INTEGER):",
        "if after is not None and type(after) is not int:")],
      (RUNTIME_TESTS, "test_properties.EventPagingProperties")),
@@ -86,6 +94,106 @@ MUTATIONS = [
      [("scripts/check_review_votes.py", "    except (ValueError, RecursionError):\n        return \"invalid_json\"",
        "    except ValueError:\n        return \"invalid_json\"")],
      (SCRIPT_TESTS, "tests.test_properties.ReviewVoteProperties.test_any_ballot_bytes_give_a_listed_answer_and_never_raise")),
+    ("commands other than init created the schema", "v1.12.1",
+     [("graph-runtime/engine.py", "            if not initialize:\n", "            if False:\n")],
+     (RUNTIME_TESTS, "test_properties.InitOnlyProperties")),
+    ("a two-argument runner with cancel_event got three arguments", "v1.13.1",
+     [("graph-runtime/workflow.py", '            and p.name != "cancel_event"\n', ""),
+      ("graph-runtime/workflow.py",
+       "    if positional_count == 2:\n        if accepts_cancel:\n"
+       "            return runner(node, dependencies, cancel_event=cancel_event)\n        return runner(node, dependencies)",
+       "    if positional_count == 2 and not accepts_cancel:\n        return runner(node, dependencies)")],
+     (RUNTIME_TESTS, "test_properties.ReviewerCallProperties")),
+    ("a declared cross-model review was never refused", "v1.13.1",
+     [("graph-runtime/reviewers.py", "def cross_model_problem(inputs, reviewer_model):\n",
+       "def cross_model_problem(inputs, reviewer_model):\n    return None\n")],
+     (RUNTIME_TESTS, "test_properties.CrossModelProperties")),
+    ("retry refused UNCERTAIN retry-safe nodes", "v1.8.1",
+     [("graph-runtime/engine.py",
+       'if row["status"] not in ("FAILED", "UNCERTAIN") or not _decode(row["spec"])["retry_safe"]:',
+       'if row["status"] != "FAILED" or not _decode(row["spec"])["retry_safe"]:')],
+     (RUNTIME_TESTS, "test_properties.RetryProperties")),
+    ("line breaks and spaces hid a marker", "v1.5.1",
+     [("scripts/blind_review.py", 'tidy_separators(WHITESPACE.sub("", normalized))', "normalized")], (SCRIPT_TESTS, MARKERS)),
+    ("backslashes hid a marker", "v1.5.1",
+     [("scripts/blind_review.py", '.replace("\\\\", "/")', "")], (SCRIPT_TESTS, MARKERS)),
+    ("repeated slashes hid a marker", "v1.5.1",
+     [("scripts/blind_review.py", 'SEPARATOR_RUNS.sub("/", value)', "value")], (SCRIPT_TESTS, MARKERS)),
+    ("./ segments hid a marker", "v1.5.1",
+     [("scripts/blind_review.py", 'DOT_SEGMENTS.sub("", SEPARATOR_RUNS.sub("/", value))', 'SEPARATOR_RUNS.sub("/", value)')],
+     (SCRIPT_TESTS, MARKERS)),
+    ("URL encoding hid a marker", "v1.5.1",
+     [("scripts/blind_review.py", '    if "%" in value:\n', "    if False:\n")], (SCRIPT_TESTS, MARKERS)),
+    ("\\uXXXX and escaped line breaks in JSON hid a marker", "v1.14.0",
+     [("scripts/blind_review.py", '    if "\\\\" in value:\n', "    if False:\n")], (SCRIPT_TESTS, MARKERS)),
+    ("sys.exit() in a handler ended the run, KeyboardInterrupt from a handler kept it spinning", "v1.14.0",
+     [("graph-runtime/engine.py", "            exc = future.exception()\n", "            exc = future.result() and None\n")],
+     (RUNTIME_TESTS, "test_properties.HandlerOutcomeProperties")),
+    ("an InputRejected message with a lone surrogate stopped the run and left its nodes RUNNING", "v1.14.0",
+     [("graph-runtime/engine.py", 'return text.encode("utf-8", "backslashreplace").decode("utf-8")', "return text")],
+     (RUNTIME_TESTS, "test_properties.HandlerOutcomeProperties")),
+    ("a cost too large for a float stopped the run and left its nodes RUNNING", "v1.14.0",
+     [("graph-runtime/engine.py", "    except OverflowError:\n        pass", "    except ZeroDivisionError:\n        pass")],
+     (RUNTIME_TESTS, "test_properties.HandlerOutcomeProperties")),
+    ("an error whose cost_usd cannot be read stopped the run and left its nodes RUNNING", "v1.14.0",
+     [("graph-runtime/engine.py", '        return _valid_cost(getattr(exc, "cost_usd", None))\n    except Exception:\n',
+       '        return _valid_cost(getattr(exc, "cost_usd", None))\n    except ZeroDivisionError:\n')],
+     (RUNTIME_TESTS, "test_properties.HandlerOutcomeProperties")),
+    ("a handler that changed its node changed the engine's own copy of it", "v1.14.0",
+     [("graph-runtime/engine.py", 'given = _decode(nodes[node_id]["spec"])', "given = spec")],
+     (RUNTIME_TESTS, "test_properties.HandlerOutcomeProperties")),
+    ("costs that do not fit a float together stopped every later run", "v1.14.0",
+     [("graph-runtime/engine.py", "        return math.fsum(costs)\n    except OverflowError:\n",
+       "        return math.fsum(costs)\n    except ZeroDivisionError:\n")],
+     (RUNTIME_TESTS, "test_properties.BudgetProperties")),
+    ("a result was saved only with the next write", "guard",
+     [("graph-runtime/engine.py", "                        db.commit()\n                        del futures[future]\n                        if group",
+       "                        del futures[future]\n                        if group")],
+     (RUNTIME_TESTS, "test_scheduling.SchedulingTests.test_a_result_is_saved_while_other_tasks_still_run")),
+    ("a new pass began after a cancel from outside", "guard",
+     [("graph-runtime/engine.py", "if not timed_out() and not effective_cancel.is_set():", "if not timed_out():")],
+     (RUNTIME_TESTS, "test_scheduling.SchedulingTests.test_no_new_pass_starts_after_a_cancel_from_outside")),
+    ("the deadline was not checked at tasks that have to wait", "guard",
+     [("graph-runtime/engine.py", "if before > passed and timed_out():", "if False:"),
+      ("graph-runtime/engine.py", "if len(tasks) > passed:", "if False:")],
+     (RUNTIME_TESTS, "test_differential.DifferentialProperties"
+                     ".test_same_events_when_the_deadline_passes_while_an_approval_is_prepared")),
+    # The next five were never released: the rewritten scheduler had them while it was being developed.
+    ("approvals were saved only at the end of a pass", "v1.14.0 (dev)",
+     [("graph-runtime/engine.py", '''"AWAITING_APPROVAL", fingerprint=fingerprint)
+                db.commit()
+''', '''"AWAITING_APPROVAL", fingerprint=fingerprint)
+''')],
+     (RUNTIME_TESTS, "test_scheduling.SchedulingTests.test_an_approval_is_saved_before_the_next_one_is_prepared")),
+    ("picked tasks were started only after the pass, past the deadline too", "v1.14.0 (dev)",
+     [("graph-runtime/engine.py", "                    if timed_out():\n                        for node_id, _attempt",
+       "                    if False:\n                        for node_id, _attempt"),
+      ("graph-runtime/engine.py",
+       "                    if not launch(submit):\n                        ready[\"approval\"].extend(approvals[number:])\n"
+       "                        return\n                    ask_for_approval", "                    ask_for_approval")],
+     (RUNTIME_TESTS, "test_properties.TimeoutDispatchProperties.test_task_approval_task_with_a_slow_approval")),
+    ("the deadline was not checked between picking a task and starting it", "v1.14.0 (dev)",
+     [("graph-runtime/engine.py", "                    if timed_out():\n                        for node_id, _attempt",
+       "                    if False:\n                        for node_id, _attempt")],
+     (RUNTIME_TESTS, "test_properties.TimeoutDispatchProperties.test_no_task_starts_late_wherever_the_deadline_falls")),
+    ("one interrupt touched every task picked in a pass", "v1.14.0 (dev)",
+     [("graph-runtime/engine.py",
+       "                    node_id, attempt, spec, group, inputs, fingerprint = submit.pop(0)\n"
+       '                    given = _decode(nodes[node_id]["spec"])  # the handler\'s own copy: it may change it\n'
+       '                    write(node_id, status="RUNNING", attempt=attempt, fingerprint=fingerprint, error=None)\n'
+       '                    self._event(db, run_id, node_id, "STARTED", attempt=attempt, fingerprint=fingerprint)\n',
+       "                    for name, number, _s, _g, _i, mark in submit:\n"
+       '                        if nodes[name]["status"] != "RUNNING":\n'
+       '                            write(name, status="RUNNING", attempt=number, fingerprint=mark, error=None)\n'
+       '                            self._event(db, run_id, name, "STARTED", attempt=number, fingerprint=mark)\n'
+       "                    node_id, attempt, spec, group, inputs, fingerprint = submit.pop(0)\n"
+       '                    given = _decode(nodes[node_id]["spec"])\n')],
+     (RUNTIME_TESTS, "test_properties.InterruptProperties")),
+    ("the deadline was checked before every approval once no task could start", "v1.14.0 (dev)",
+     [("graph-runtime/engine.py", "if before > passed and timed_out():", "if timed_out():"),
+      ("graph-runtime/engine.py", "if len(tasks) > passed:", "if True:")],
+     (RUNTIME_TESTS, "test_differential.DifferentialProperties"
+                     ".test_same_events_when_the_deadline_passes_while_an_approval_is_prepared")),
 ]
 
 SEED = re.compile(r"\(seed=(\d+)\)")
@@ -120,6 +228,11 @@ def main():
                 if count != 1:
                     raise SystemExit(f"{bug}: expected one match in {path}, found {count}")
                 file.write_text(text.replace(current, old), encoding="utf-8")
+                try:
+                    # Code that no longer compiles fails every test and would show nothing.
+                    compile(file.read_text(encoding="utf-8"), path, "exec")
+                except SyntaxError as error:
+                    raise SystemExit(f"{bug}: the patch breaks {path}: {error}") from error
             code, seeds, output = run_tests(root, directory, target)
         rows.append({"bug": bug, "fixed_in": release, "test": target, "passes_on_current_code": clean_code == 0,
                      "fails_with_bug_restored": code != 0, "failing_seeds": seeds,
@@ -130,7 +243,7 @@ def main():
             row = rows[-1]
             shown = ", ".join(map(str, seeds[:8])) + (" ..." if len(seeds) > 8 else "")
             print(f"{'CAUGHT' if row['fails_with_bug_restored'] and row['passes_on_current_code'] else 'MISSED':6}  "
-                  f"{release:13} {bug} -> {target} | {len(seeds)} failing seeds: {shown or '-'} | {row['summary']}",
+                  f"{release:14} {bug} -> {target} | {len(seeds)} failing seeds: {shown or '-'} | {row['summary']}",
                   flush=True)
     if args.json:
         print(json.dumps(rows, indent=2))
