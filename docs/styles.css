@@ -375,6 +375,13 @@ code {
   gap: 14px;
 }
 
+/* 并排的卡片由格子的 gap 分开，不再加上下排列时用的间距，不然同一排高低不齐 */
+.grid-2 > .card,
+.grid-3 > .card,
+.grid-4 > .card {
+  margin-top: 0;
+}
+
 .grid-2 > *,
 .grid-3 > *,
 .grid-4 > *,

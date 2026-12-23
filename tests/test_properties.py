@@ -46,8 +46,25 @@ def fullwidth(text, rng):
     return "".join(chr(ord(c) + 0xFEE0) if "!" <= c <= "~" and rng.random() < 0.6 else c for c in text)
 
 
+SHORT_ESCAPES = {'"': '\\"', "\\": "\\\\", "/": "\\/", "\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+
+
+def json_text(text, rng):
+    """The inside of a JSON string as any program may write it: short escapes, \\uXXXX in either case, or as it is."""
+    def written(char):
+        must = char in '"\\' or char < " "
+        if char in SHORT_ESCAPES and rng.random() < (0.7 if must else 0.3):
+            return SHORT_ESCAPES[char]
+        if must or rng.random() < (0.8 if char > "~" else 0.1):
+            units = char.encode("utf-16-be")
+            return "".join(("\\u%04x" if rng.random() < 0.5 else "\\u%04X") % int.from_bytes(units[at:at + 2], "big")
+                           for at in range(0, len(units), 2))
+        return char
+    return "".join(map(written, text))
+
+
 def disguise(marker, rng):
-    """Write a version marker in one of the ways v1.5.1 found leaking through, or several at once."""
+    """Write a version marker in one of the ways found leaking through (v1.5.1, v1.14.0), or several at once."""
     text = marker
     for step in rng.sample(("case", "fullwidth", "zero-width", "whitespace", "backslash", "double-slash",
                             "dot-segment", "json-escape"), rng.randint(1, 4)):
@@ -58,26 +75,31 @@ def disguise(marker, rng):
         elif step == "zero-width":
             text = "".join(c + (rng.choice(ZERO_WIDTH) if rng.random() < 0.3 else "") for c in text)
         elif step == "whitespace":
-            text = "".join(c + (rng.choice((" ", "\n", "\t", "　")) if rng.random() < 0.3 else "") for c in text)
+            text = "".join(c + (rng.choice((" ", "\n", "\t", "\f", "　")) if rng.random() < 0.3 else "") for c in text)
         elif step == "backslash":
             text = text.replace("/", "\\")
         elif step == "double-slash":
             text = text.replace("/", "//")
         elif step == "dot-segment":
             text = text.replace("/", "/./")
-        elif not any(c in text for c in "\n\t\r"):
-            # A line break escaped inside a marker is a known gap, tested on its own below.
+        elif not any(c in text for c in "\n\t\r\f"):
             text = json.dumps(text.replace("/", "\\"), ensure_ascii=False)[1:-1]
-    if rng.random() < 0.25:
+    # Whole-text encoding comes last, as it does when a program writes the text out: a URL or a JSON string.
+    outer = rng.random()
+    if outer < 0.25:
         text = quote(text, safe="")
+    elif outer < 0.5:
+        text = json_text(text, rng)
     return text
 
 
 def random_marker(rng):
-    parts = ["".join(rng.choice("abcdefgh0123456789_-.") for _ in range(rng.randint(2, 7)))
+    # One marker in three has Chinese characters, one of them outside the basic plane (two \uXXXX escapes in JSON).
+    alphabet = "abcdefgh0123456789_-." + ("新旧流程稿件𠮷" if rng.random() < 0.33 else "")
+    parts = ["".join(rng.choice(alphabet) for _ in range(rng.randint(2, 7)))
              for _ in range(rng.randint(1, 3))]
     marker = "/".join(parts)
-    return marker if re.search(r"[a-h0-9]", marker) else "v" + marker
+    return marker if re.search(r"[a-h0-9新旧流程稿件𠮷]", marker) else "v" + marker
 
 
 CLEAN = "qrstuwxyz QRSTUWXYZ 甲乙丙\n"
@@ -110,7 +132,8 @@ class Inputs:
 class BlindReviewProperties(unittest.TestCase):
     def test_every_disguised_marker_is_refused(self):
         """v1.5.1: case, full-width forms, invisible characters, spaces, backslashes, repeated or dotted
-        slashes, JSON escaping and URL encoding no longer let a version marker through, alone or combined."""
+        slashes, JSON escaping and URL encoding no longer let a version marker through, alone or combined.
+        v1.14.0: neither does a JSON string that writes line breaks as \\n or Chinese as \\uXXXX."""
         def body(rng):
             marker = random_marker(rng)
             leaked = clean_text(rng, 0, 20) + disguise(marker, rng) + clean_text(rng, 0, 20)
@@ -123,15 +146,33 @@ class BlindReviewProperties(unittest.TestCase):
 
         for_all(self, 600, body)
 
-    @unittest.expectedFailure
     def test_counterexample_a_json_escaped_line_break_inside_a_marker(self):
-        """Counterexample: JSON-escaped paths and paths broken across lines are each caught (v1.5.1), but
-        a path broken across lines and then JSON-escaped is not: the text holds a literal backslash-n,
-        which normalizes to "/n". references/blind-review.md does not list this among the gaps."""
+        """Counterexample found by reading, fixed in v1.14.0: JSON-escaped paths and paths broken across lines
+        were each caught (v1.5.1), but a path broken across lines and then JSON-escaped was not: the text holds
+        a literal backslash-n, which normalized to "/n"."""
         leaked = json.dumps({"path": "runs/v\n2/out.md"})  # {"path": "runs/v\\n2/out.md"}
         with Inputs("brief", leaked, "candidate") as paths:
             with self.assertRaisesRegex(ValueError, "known version identifier"):
                 blind_review.read_inputs(*paths, ["runs/v2/out.md"])
+
+    def test_markers_inside_a_json_string_are_refused(self):
+        """v1.14.0: JSON as many programs write it by default, with Chinese as \\uXXXX."""
+        for marker, text in (("新流程", "用新流程写的"), ("稿件\\第一版", "D:\\稿件\\第一版\\a.txt"), ("𠮷田组", "𠮷田组写的"),
+                             ('稿件"甲"版', '用稿件"甲"版写的'), ("runs/current", "runs/cur\frent"), ("runs/current", "runs/cur\r\nrent/a"), ("runs/current", "runs/\tcurrent"), ("v1.14", "v1.\n14")):
+            for ascii_only in (True, False):
+                with self.subTest(marker=marker, ascii_only=ascii_only), \
+                        Inputs("brief", "baseline", json.dumps({"text": text}, ensure_ascii=ascii_only)) as paths:
+                    with self.assertRaisesRegex(ValueError, "known version identifier"):
+                        blind_review.read_inputs(*paths, [marker])
+
+    def test_reading_json_escapes_only_adds_a_form(self):
+        """The text as written is always searched too, so no text refused before v1.14.0 passes now; text with
+        backslashes that is not JSON stays usable, and a broken escape is left as it is."""
+        for text in (r"C:\notes\new\a.txt", r"\frac{1}{2}", r"^\s+\w{3}$", r"\u12", "\\", r"\ud800", r"\\u65b0"):
+            with self.subTest(text=text):
+                self.assertLessEqual(set(blind_review.forms(text)), blind_review.text_forms(text))
+                with Inputs("brief", text + " x", "candidate") as paths:
+                    blind_review.read_inputs(*paths, ["zz-label"])
 
     def test_text_of_only_invisible_characters_or_spaces_is_empty(self):
         """v1.5.1: a file with only a BOM, zero-width characters or whitespace is refused as empty."""
@@ -250,6 +291,8 @@ class RouteProperties(unittest.TestCase):
 
         def body(rng):
             domain = "".join(rng.choice(alphabet) for _ in range(rng.choice((0, 1, 2, 5, 10, 64, 65))))
+            if rng.random() < 0.3:  # mostly well-formed and close to the limit, which random characters never are
+                domain = "a" + "".join(rng.choice("abz09") for _ in range(rng.choice((62, 63, 64))))
             intent = rng.choice(workflow.INTENTS)
             if model_domain_ok(domain):
                 workflow.route(intent, domain)
@@ -320,7 +363,8 @@ class EvaluateProperties(unittest.TestCase):
                 for check in state["checks"]:
                     if check["required"]:
                         self.assertTrue(set(check["depends_on"]) <= set(state["versions"]))
-                        self.assertIn(result["checks"][check["id"]], ("PASS", "NOT_APPLICABLE"))
+                        allowed = ("PASS", "NOT_APPLICABLE") if check.get("allow_not_applicable") else ("PASS",)
+                        self.assertIn(result["checks"][check["id"]], allowed)
 
         for_all(self, 1000, body)
 
@@ -348,7 +392,9 @@ class EvaluateProperties(unittest.TestCase):
             state["checks"].insert(rng.randint(0, len(state["checks"])), extra)
             if rng.random() < 0.7:
                 state["evidence"]["optional"] = {"reference": "ref", "result": rng.choice(workflow.RESULTS),
-                                                 "versions": {}}
+                                                 "reason": "said so", "exit_code": 0, "executed": 1,
+                                                 "context_isolation": "isolated",
+                                                 "versions": {ref: state["versions"].get(ref, "v1") for ref in extra["depends_on"]}}
             after = workflow.evaluate(state)
             self.assertEqual((after["status"], after["reason"]), (before["status"], before["reason"]))
 

@@ -69,6 +69,11 @@ class SchedulingInvariants(unittest.TestCase):
                     for node_id, node in state["nodes"].items():
                         if node["status"] == "AWAITING_APPROVAL" and rng.random() < 0.7:
                             engine.approve("r", node_id, node["token"])
+                    if rng.random() < 0.7:
+                        try:
+                            engine.edit("r", rng.choice(graph["nodes"])["id"], {"changed": rng.random()})
+                        except ValueError:
+                            pass  # refused: it would repeat work that must not be repeated
                 succeeded = set()
                 for event in engine.events("r"):
                     node_id = event["node_id"]
@@ -96,8 +101,10 @@ class SchedulingInvariants(unittest.TestCase):
                     return {"node": spec["id"]}
 
                 for _ in range(4):
-                    state = engine.run("r", flaky, 2)
-                    for node_id, node in state["nodes"].items():
+                    engine.run("r", flaky, 2)
+                    if rng.random() < 0.5:
+                        engine.edit("r", rng.choice(graph["nodes"])["id"], {"changed": rng.random()})
+                    for node_id, node in engine.status("r")["nodes"].items():
                         if node["status"] == "FAILED":
                             engine.retry("r", node_id)
                 last = {}
@@ -118,9 +125,16 @@ class SchedulingInvariants(unittest.TestCase):
             with Workspace() as workspace:
                 engine = workspace.engine()
                 engine.init("r", graph)
-                first = engine.run("r", succeed, 3)
+                failing = {node["id"] for node in graph["nodes"] if rng.random() < 0.3}
+
+                def handler(spec, inputs):
+                    if spec["id"] in failing:
+                        raise RuntimeError("fails")
+                    return succeed(spec, inputs)
+
+                first = engine.run("r", handler, 3)
                 count = len(engine.events("r"))
-                again = engine.run("r", succeed, rng.randint(1, 4))
+                again = engine.run("r", handler, rng.randint(1, 4))
                 self.assertEqual(len(engine.events("r")), count)
                 self.assertEqual(again, first)
 
@@ -132,7 +146,7 @@ class SchedulingInvariants(unittest.TestCase):
         Every DAG shape up to 2 nodes (3 with BJM_EXHAUSTIVE=1) times every kind and starting status,
         with 3-node cases sampled by default; RUNNING covers both retry-safe and unsafe interrupted work.
         """
-        statuses = ("PENDING", "SUCCEEDED", "FAILED", "AWAITING_APPROVAL", "RUNNING", "UNCERTAIN")
+        statuses = ("PENDING", "SUCCEEDED", "FAILED", "AWAITING_APPROVAL", "RUNNING", "UNCERTAIN", "REJECTED")
         cases = []
         for count in range(1, (3 if EXHAUSTIVE else 2) + 1):
             for shape in all_dag_shapes(count):

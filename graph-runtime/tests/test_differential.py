@@ -1,14 +1,17 @@
-"""Differential check: the engine must log exactly what the engine at a base commit logs.
+"""Differential check: the engine must log exactly what the engine of the last release logs.
 
-The base engine is read from git (BJM_DIFF_BASE, default "main"). Each seed builds a random graph
+The base engine is engine_v0_2_1.py, an unchanged copy of the engine released with v1.13.1; set BJM_DIFF_BASE to
+compare with the engine at another tag or commit instead, read from git. Each seed builds a random graph
 of tasks and approvals, a handler whose outcome depends only on the node, and a random session of
 runs, approvals, rejections, edits and retries with budgets, worker limits and cost estimates. Both
 engines replay the same session; their event logs, final states and raised errors must match once
 approval tokens and timestamps are masked. With one worker the dispatch order is fixed, so the logs
-must be identical event for event. The test is skipped where git or the base commit is missing.
+must be identical event for event. With BJM_DIFF_BASE set, the tests are skipped where git or that commit is
+missing and where it has this very engine, since comparing it with itself would show nothing.
 """
 
 from contextlib import contextmanager
+import hashlib
 import importlib.util
 import os
 import re
@@ -20,29 +23,36 @@ import unittest
 from proptools import RUNTIME_DIR, for_all, random_dag
 
 REPEAT_WORK = re.compile(r"^(editing would repeat completed external work: ).*(; start a new run)$")
-BASE = os.environ.get("BJM_DIFF_BASE", "main")
+BASE = os.environ.get("BJM_DIFF_BASE")
+RELEASED = "d547703cbb147a7d7c1123cb618588941ecb8cf403cdc741b107df1f2199f342"  # of engine.py at the tag v1.13.1
 
 
 def _load_base_engine():
+    """The engine to compare with and None, or None and the reason why there is nothing to compare with."""
+    if not BASE:
+        import engine_v0_2_1
+        return engine_v0_2_1, None
     try:
         source = subprocess.run(
             ["git", "-C", str(RUNTIME_DIR), "show", f"{BASE}:graph-runtime/engine.py"],
             check=True, capture_output=True, text=True, encoding="utf-8",
         ).stdout
     except (OSError, subprocess.CalledProcessError):
-        return None
-    directory = tempfile.mkdtemp(prefix="bjm-base-engine-")
-    path = Path(directory) / "engine_base.py"
-    path.write_text(source, encoding="utf-8")
-    spec = importlib.util.spec_from_file_location("bjm_engine_base", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+        return None, f"no engine at {BASE!r} here (git, the tag or the commit is missing)"
+    if source == (RUNTIME_DIR / "engine.py").read_text(encoding="utf-8"):
+        return None, f"the engine at {BASE!r} is the one under test"
+    with tempfile.TemporaryDirectory(prefix="bjm-base-engine-") as directory:
+        path = Path(directory) / "engine_base.py"
+        path.write_text(source, encoding="utf-8")
+        spec = importlib.util.spec_from_file_location("bjm_engine_base", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module, None
 
 
 import engine as new_engine  # noqa: E402
 
-base_engine = _load_base_engine()
+base_engine, no_base = _load_base_engine()
 
 
 def _mask(value):
@@ -126,9 +136,13 @@ def _database():
         yield Path(directory) / "workflow.db"
 
 
-@unittest.skipIf(base_engine is None, f"base engine {BASE!r} not available from git")
+@unittest.skipIf(base_engine is None, no_base)
 class DifferentialProperties(unittest.TestCase):
     def test_same_events_and_states_as_base_engine(self):
+        if not BASE:
+            copy = Path(base_engine.__file__).read_text(encoding="utf-8").encode("utf-8")
+            self.assertEqual(hashlib.sha256(copy).hexdigest(), RELEASED, "the old engine must stay as it was released")
+
         def body(rng):
             session = _session(rng)
             with _database() as old_path, _database() as new_path:

@@ -29,6 +29,8 @@ import workflow as bjm_workflow  # noqa: E402
 WORKFLOW_PY = RUNTIME_DIR / "workflow.py"
 CROSS_MODEL_EXAMPLE = RUNTIME_DIR / "examples" / "cross_model_review.json"
 LEGACY_REVIEW_DIR = REPO_DIR / "scripts"
+# graph-runtime/ works on its own; two tests also run the protocol scripts beside it.
+FULL_PACKAGE = unittest.skipUnless((LEGACY_REVIEW_DIR / "workflow.py").is_file(), "needs scripts/ of the full package")
 
 
 def _pid_exists(pid):
@@ -473,6 +475,7 @@ class ApprovalAuditRegistryAndUtf8Tests(unittest.TestCase):
         done = engine.approve("old", "g", waiting["g"]["token"])["nodes"]
         self.assertEqual(done["g"]["status"], "SUCCEEDED")
 
+    @FULL_PACKAGE
     def test_clis_emit_utf8_even_when_pythonioencoding_is_gbk(self):
         env = dict(os.environ, PYTHONIOENCODING="gbk")
         # 1. scripts/workflow.py route
@@ -527,6 +530,7 @@ class ApprovalAuditRegistryAndUtf8Tests(unittest.TestCase):
             data = json.loads(res3.stdout.decode("utf-8"))
             self.assertEqual(data["graph_version"], "中文图")
 
+    @FULL_PACKAGE
     def test_clis_and_demo_emit_utf8_under_cp1252(self):
         env = dict(os.environ, PYTHONIOENCODING="cp1252")
         res1 = subprocess.run(

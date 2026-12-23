@@ -16,6 +16,8 @@ SEPARATOR_RUNS = re.compile(r"/+")
 DOT_SEGMENTS = re.compile(r"(?<![^/])\./")
 WHITESPACE = re.compile(r"\s+")
 MARKER_EDGES = re.compile(r"^[\s/]+|[\s/]+$")
+JSON_ESCAPE = re.compile(r'\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))')
+JSON_ESCAPED = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 
 
 def encode_json(value):
@@ -52,10 +54,19 @@ def marker_forms(value):
     return found
 
 
+def decode_json_escapes(value):
+    """Read one level of JSON string escapes wherever they stand, surrogate pairs included."""
+    value = JSON_ESCAPE.sub(lambda found: chr(int(found[1], 16)) if found[1] else JSON_ESCAPED[found[2]], value)
+    return value.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
 def text_forms(value):
+    """Every form of a text that is searched for markers. A decoded form is added; the text as written always stays."""
     found = set(forms(value))
     if "%" in value:
         found.update(forms(unquote(value)))
+    if "\\" in value:
+        found.update(forms(decode_json_escapes(value)))
     return found
 
 

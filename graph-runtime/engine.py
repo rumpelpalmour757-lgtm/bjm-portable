@@ -553,45 +553,41 @@ class Engine:
             def dispatch():
                 """One pass over the ready nodes in database order, as a scan of every node would make.
 
-                Tasks picked in the pass are marked RUNNING, committed and handed to the pool in
-                batches, before each approval and at the end of the pass, so they keep the order of a
-                full scan. An interrupt during the pass starts no picked task: uncommitted marks are
-                rolled back, and committed ones without a handler are recovered, as when an interrupt
-                cut a single dispatch short.
+                Tasks picked in the pass are handed to the pool before each approval and at the end of
+                the pass, so they keep the order of a full scan. An interrupt during the pass starts no
+                task that is still only picked, and leaves it PENDING.
                 """
                 submit = []
                 scan(submit)
                 launch(submit)
-                db.commit()
 
             def launch(submit):
-                """Start the picked tasks, unless the deadline passed since they were picked.
+                """Start the picked tasks one by one, unless the deadline passed since they were picked.
 
-                Picking writes nothing, so at the deadline the picked tasks simply go back to the ready
-                list, still PENDING with the attempt they had: no handler starts after RUN_TIMEOUT.
+                Each is marked RUNNING and committed just before it is handed to the pool, so an
+                interrupt, a crash or a pool that cannot start a thread catches at most that one task.
+                Picking writes nothing, so at the deadline the rest simply go back to the ready list,
+                still PENDING with the attempt they had: no handler starts after RUN_TIMEOUT.
                 Return whether the run may go on.
                 """
-                if not submit:
-                    return True
-                if timed_out():
-                    for node_id, _attempt, _spec, group, _inputs, _fingerprint in submit:
-                        bisect.insort(ready["task"], order[node_id])
-                        if group is not None:
-                            in_flight[group] -= 1
-                    submit.clear()
-                    return False
-                for node_id, attempt, _spec, _group, _inputs, fingerprint in submit:
+                while submit:
+                    if timed_out():
+                        for node_id, _attempt, _spec, group, _inputs, _fingerprint in submit:
+                            bisect.insort(ready["task"], order[node_id])
+                            if group is not None:
+                                in_flight[group] -= 1
+                        submit.clear()
+                        return False
+                    node_id, attempt, spec, group, inputs, fingerprint = submit.pop(0)
                     write(node_id, status="RUNNING", attempt=attempt, fingerprint=fingerprint, error=None)
                     self._event(db, run_id, node_id, "STARTED", attempt=attempt, fingerprint=fingerprint)
-                db.commit()
-                for node_id, attempt, spec, group, inputs, _fingerprint in submit:
+                    db.commit()
                     future = (
                         pool.submit(handler, spec, inputs, cancel_event=effective_cancel)
                         if accepts_cancel
                         else pool.submit(handler, spec, inputs)
                     )
                     futures[future] = (node_id, attempt, spec, group)
-                submit.clear()
                 return True
 
             def scan(submit):
@@ -680,6 +676,7 @@ class Engine:
                 else:
                     write(node_id, status="AWAITING_APPROVAL", fingerprint=fingerprint, token=_approval_token())
                     self._event(db, run_id, node_id, "AWAITING_APPROVAL", fingerprint=fingerprint)
+                db.commit()
 
             def succeeded(node_id):
                 for child in children[node_id]:

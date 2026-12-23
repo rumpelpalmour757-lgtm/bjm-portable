@@ -1,6 +1,30 @@
 # 版本记录
 
-日期按台北时间（UTC+8）记。
+日期按台北时间（UTC+8）记。指向 `docs/releases/` 和 `.github/` 的链接在仓库里能打开；发布的 ZIP 里没有这两个目录。
+
+## v1.14.0
+
+2026-12-23 整理。图执行器调度大图更快，修掉一处会让运行卡住的毛病；匿名对照脚本能认出 JSON 里转义过的标记；多了一份排查 Agent 执行流程的技能。协议（`BJM-AIC-1.3`）、检查点格式、内置 Agent Skills `0.6.19` 和 SQLite 表结构（`PRAGMA user_version = 1`）都没有变，同一个运行库可以在 v1.13.1 和这一版之间来回续跑（有节点的 `operation` 写成列表或对象、又还没跑过的除外，v1.13.1 遇到会报错退出）。图执行器记为 `v0.2.2`。
+
+- 大图调度更快（`graph-runtime/engine.py`）：原来每完成一轮任务，`run` 就把整张图重读一遍，`edit` 找下游节点也要反复查整张图，节点越多越慢。现在只看受影响的节点。在一台同时跑着别的任务的 Linux 机器上（Python 3.13，`benchmarks/bench_engine.py`），3,000 个首尾相接、瞬间完成的任务，`run` 从约 40 秒降到约 1.4 秒，改第一个节点的 `edit` 从约 7.5 秒降到约 0.06 秒；3,000 个互不依赖的，`run` 从约 7.2 秒降到约 1.4 秒。这些只是调度本身的时间，不含模型调用。100 个任务以内原来也只要零点几秒，感觉不到差别。给某类操作设了并发上限、又有大量同类任务排队时仍然偏慢，不过也比原来快：同一台机器上，3,000 个同类任务每次只许跑一个，从约 40 秒降到约 6.5 秒。
+- `inputs.operation` 写成列表或对象（`engine.py`、`reviewers.py`、`workflow.py`）：v1.13.1 的命令行 `init` 会打出 Python 内部错误；在 Python 里直接用引擎时，处理函数跑完以后 `run` 抛出 `TypeError`，节点停在 `RUNNING`，以后每次 `run` 都再出一次错，这个运行就此卡住。现在只有字符串才用来查审查适配器、并发上限和估价。命令行自带的演示处理函数不认这种写法，`run` 时记为 `REJECTED`；用 `edit` 把 `operation` 改成它认得的（`draft`、`review`，加了 `--claude`、`--codex` 时还有 `claude-review`、`codex-review`），或者去掉这一项（等于 `draft`），再 `run` 就能接着跑（换成不认得的字符串仍会被拒；`edit` 要写上这个节点的全部输入，没写的会丢掉）。已经卡住的运行，用这一版再 `run` 一次就能往下走：可安全重试的节点自动重跑，其余记为 `UNCERTAIN`，等人核对。
+- 派发中途出错（`engine.py`）：现在是先挑好再逐个启动，挑的时候出错（例如磁盘写满，审批记不进去），挑中还没启动的都留在 `PENDING`，排除原因以后再 `run` 就照常开始。v1.13.1 是边挑边启动，这时前几个多半已经启动，结果会丢。已经启动的任务遇到调度出错，结果仍然不会记下，下次 `run` 恢复，这一点没有变。毛病出在某个节点的输入上时（JSON 一层套一层，近千层才会碰到，v1.13.1 也有这个上限），每次 `run` 都停在同一处，别的任务也启动不了，报错里不写是哪个节点，要用 `edit` 改好它。
+- `edit` 因为会重复已完成的外部工作而被拒绝时，报错里点名的节点固定为按名字排序的第一个；原来每次可能不同。`--run-timeout` 到时，如果同时在跑的任务已经到了 `--workers` 的上限（或者预算已经用完），剩下的审批可能不在这一次提出，下次 `run` 再提。
+- 匿名对照材料（`scripts/blind_review.py`）：产出是 JSON 时，中文标记写成 `\uXXXX`，或者标记中间夹着 `\n` 这类转义，原来都拦不住，材料照样会交出去。现在正文会按 JSON 字符串的转义解开一层，再查一遍。原来查的几种写法照旧，所以只会多拦，不会少拦；正文里本来就写着反斜杠、解开以后碰巧凑成标记的，也会被拦。套了两层的（JSON 里再装一段 JSON）仍然查不到，和其他查不到的写法一起写在 [references/blind-review.md](references/blind-review.md) 里。
+- 新技能 [.agents/skills/stabilize-agent-harness](.agents/skills/stabilize-agent-harness/SKILL.md)：排查 Agent 跑偏、误报完成、重复重试和中断后续不上，`README.md` 的入口表加了一行。工具重试和成果返修分开计次，和 BJM 协议说法不一致时以协议为准。它末尾的“来源”是一条公开帖子的链接，这次没有打开对照过文字。
+- 说明补了三处（`graph-runtime/README.md`）：运行期间不要删除 `<数据库文件名>.lock`，这一版起后果更重——删掉以后 `edit` 会被接受，还没轮到的节点却仍按旧稿做，库里存的是新稿，也没有提示（v1.13.1 每一轮都重读库，会用新稿）；极少数情况下中断会让进程停住，再按两三次 Ctrl-C 就能退出（v1.13.1 也一样，这一版没有改）；派发中途出错时留下什么。
+- `THIRD-PARTY-NOTICES.md`：许可范围补上 `.agents/`、`docs/`、`tools/`、`benchmarks/` 和 `.github/`；新技能的来源链接记进“只作参考”一节，并写明没有对照过。
+- 测试：主套件从 53 项加到 69 项，图执行器从 85 项加到 121 项。新加的把以前各版修过的一部分 bug 改写成对一整类输入成立的规则，用固定种子的随机输入去撞（两处 `test_properties.py`）；小图用穷举（`test_invariants.py`）；再和 v1.13.1 的引擎逐条对照事件（`test_differential.py`，旧引擎的原样副本放在 `graph-runtime/tests/engine_v0_2_1.py`，只给这项测试用）。旧测试改了两处：`test_v021_fixes.py` 里给进程发中断信号的一项，在后台跑测试时会误报，改成先恢复中断信号；`test_v020_features.py` 里两项要用到完整的迁移包，单独解压 `graph-runtime/` 时跳过，写明原因。断言没有放宽。
+- 只在仓库里、不进 ZIP 的几样：`tools/VERIFICATION.md`（每条规则怎么验证，找到过哪些反例）、`tools/mutation_replay.py`（把旧 bug 放回去，确认测试抓得到）、`benchmarks/bench_engine.py`（量调度用时），以及 `.github/workflows/auto-merge.yml`（`claude/` 开头分支的 PR 测试通过后自动合并，仓库变量 `AUTO_MERGE` 设为 `off` 就关掉）。
+- 版本号：`README.md`、`SKILL.md`、`graph-runtime/README.md`、`docs/index.html`、`docs/app.js` 和首页的版本、测试数、下载按钮三个 SVG 改成 v1.14.0 / 图执行器 v0.2.2 / 69 + 121 项，新增 `docs/releases/v1.14.0.md`（在仓库里，不在 ZIP 里）。
+- 用起来会不一样的地方：JSON 产出里转义过的标记现在会被拦下，退出码 1，不出材料；`inputs.operation` 写成列表或对象时，`init` 不再报错，`run` 时记为 `REJECTED`；`edit` 报错里点名的节点固定下来了；运行期间删掉锁文件再 `edit`（本来就不该这么做），结果按旧稿做，v1.13.1 会用新稿。命令、选项、退出码和事件字段都没有变。
+- 测试与验证：
+  - 这次实际跑的：Linux 本地，Python 3.10、3.11、3.12、3.13 各跑一遍：`python3 -B -m unittest discover -s tests` 69 项全过，`python3 -B -m unittest discover -s graph-runtime/tests` 121 项全过，0 跳过；`graph-runtime/demo.py` 和 `scripts/workflow.py route --intent create --domain creative` 跑通。`node --check docs/app.js` 通过；`references/methods.md` 的 26 个模块链接逐条核对存在。`tools/mutation_replay.py` 把 31 处错误写法逐个放回去，对应的测试都会失败，改回来又通过：26 处是修过的 bug（其中 3 处是这一版修的），3 处只在开发中出现过、没有发布，2 处没有出过错，只是防着。从打好的发布 ZIP 里解压出来，在同样四个 Python 版本上再跑一遍：主套件 69 项、图执行器 121 项，全过，0 跳过。Claude Code 和 Codex CLI 都用本地模拟程序。
+  - 新测试放到 v1.13.1 的代码上跑：除去和自己对照没有意义的 2 项，50 项里 6 项不过，过不去的是 `operation` 写成列表或对象的 2 项、JSON 转义标记的 3 项，以及用假时钟查启动时刻的 1 项（v1.13.1 先查期限、再算指纹、然后启动，可能有一个任务晚启动算一次指纹的工夫，实际用起来看不出来）；其余 44 项测的是那一版本来就对的行为。
+  - 新旧引擎对照：同一批随机图和随机操作，v1.13.1 和这一版写出的事件、状态和报错一致（有意的差别见 `tools/VERIFICATION.md`）。复核时另写了一套对照，用新的随机种子对着最终代码跑：1,828 组没有差别；另有 1,346 组把准备审批花的时间也算进 `--run-timeout`，其中 3 组只在到时的先后上不同（`RUN_TIMEOUT` 记得更早，或者少提一个审批，下次 `run` 会补提）；每一步随机换版本、共用一个库的 1,317 组，和只用 v1.13.1 的结果一样；用真实线程跑的 663 组，最后状态相同。
+  - 这一版的 GitHub Actions：还没有跑，开 PR 以后补记。
+  - 未验证：Windows 上跳过的测试所覆盖的行为，Windows 真机和 macOS；真实付费的 Claude Code 与 Codex CLI 调用；真实 Codex CLI 在只读沙箱里的读取范围；Claude CLI 报的花费和实际账单是否一致；包里的 ZIP 和 GitHub 官方源码归档是否逐字节相同；新技能对实际排查有没有帮助；采用 BJM 前后的实际质量对照。`vendor/` 下的脚本没有运行。
+  - 独立性：这一版的改动、测试和复核都由 AI 模型的实例完成，复核用的是和改动作者同一个模型的新实例，不是独立第三方评审。
 
 ## v1.13.1
 

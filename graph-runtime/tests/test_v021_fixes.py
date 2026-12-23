@@ -491,8 +491,10 @@ class InterruptTests(WorkspaceCase):
                 db_path = self.workspace / f"sig{int(number)}.db"
                 base = [sys.executable, "-B", str(WORKFLOW_PY), "--db", str(db_path), "--run-id", "r"]
                 subprocess.run([*base, "init", str(graph)], check=True, capture_output=True, timeout=10)
+                # A shell starts background jobs with SIGINT ignored, and the child would inherit that.
                 process = subprocess.Popen([*base, "run", "--workers", "2"], stdout=subprocess.PIPE,
-                                           stderr=subprocess.PIPE)
+                                           stderr=subprocess.PIPE,
+                                           preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
                 try:
                     deadline = time.monotonic() + 10
                     while time.monotonic() < deadline:

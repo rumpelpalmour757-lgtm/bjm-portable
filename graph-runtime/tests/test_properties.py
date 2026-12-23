@@ -8,12 +8,14 @@ import inspect
 import json
 import math
 import string
+import subprocess
+import sys
 import threading
 import time
 import unittest
 from unittest.mock import patch
 
-from proptools import (TERMINAL, Workspace, bjm_engine, check_state_invariants, for_all,
+from proptools import (RUNTIME_DIR, TERMINAL, Workspace, bjm_engine, check_state_invariants, for_all,
                        random_dag, recorded_cost)
 
 import claude_review  # noqa: E402
@@ -244,6 +246,59 @@ class InterruptProperties(unittest.TestCase):
 
         for_all(self, 150, body)
 
+    def test_an_interrupt_during_dispatch_touches_only_the_task_being_handed_over(self):
+        """Found in review before v1.14.0: the linear-time scheduler marked every task picked in a pass as
+        started before it handed over the first, so one Ctrl-C, or a pool that could not start a thread, left
+        as many UNCERTAIN nodes as there are workers although their handlers never ran."""
+        def body(rng):
+            graph = random_dag(rng, 1, 8, kinds=("task", "task", "approval"))
+            specs = {node["id"]: node for node in graph["nodes"]}
+            for node in graph["nodes"]:
+                node["retry_safe"] = node["kind"] == "task" and rng.random() < 0.5
+            cut_at, workers = rng.randint(1, 6), rng.randint(1, 6)
+            error = rng.choice((KeyboardInterrupt, RuntimeError))
+            launched, ran = [], []
+
+            class InterruptedPool(bjm_engine.ThreadPoolExecutor):
+                def submit(self, fn, spec, inputs, **kwargs):
+                    launched.append(spec["id"])
+                    if len(launched) == cut_at:
+                        raise error("cut off")
+                    return super().submit(fn, spec, inputs, **kwargs)
+
+            def handler(spec, inputs):
+                ran.append(spec["id"])
+                return {"ok": True}
+
+            with Workspace() as ws:
+                eng = ws.engine()
+                eng.init("r", graph)
+                with patch.object(bjm_engine, "ThreadPoolExecutor", InterruptedPool):
+                    try:
+                        eng.run("r", handler, workers=workers)
+                    except error:
+                        pass
+                    else:
+                        self.assertLess(len(launched), cut_at)
+                        return
+                state, _ = check_state_invariants(self, eng, "r")
+                for name, node in state["nodes"].items():
+                    if name in launched and error is RuntimeError:
+                        # Not settled on the way out: the next run recovers what was started.
+                        self.assertIn((node["status"], node["attempt"]), (("RUNNING", 1), ("SUCCEEDED", 1)))
+                        continue
+                    if name == launched[-1]:
+                        want = ("PENDING" if specs[name]["retry_safe"] else "UNCERTAIN", 1)
+                    elif name in ran:
+                        want = ("SUCCEEDED", 1)
+                    elif specs[name]["kind"] == "approval" and node["status"] == "AWAITING_APPROVAL":
+                        continue
+                    else:
+                        want = ("PENDING", 0)
+                    self.assertEqual((node["status"], node["attempt"]), want, name)
+
+        for_all(self, 200, body)
+
 
 class RetryProperties(unittest.TestCase):
     """v1.8.1: retry refused retry-safe nodes left UNCERTAIN by an interruption."""
@@ -395,7 +450,8 @@ class WorkerLimitProperties(unittest.TestCase):
         for_all(self, 80, body)
 
     def test_malformed_limits_are_refused_before_anything_runs(self):
-        malformed = ([("a", 1)], "a", 3, {"a": 0}, {"a": -2}, {"a": True}, {"a": 1.5}, {"a": "2"}, {1: 1})
+        malformed = ([("a", 1)], "a", 3, [], (), "", 0, False,
+                     {"a": 0}, {"a": -2}, {"a": True}, {"a": 1.5}, {"a": "2"}, {1: 1})
 
         def body(rng):
             started = []
@@ -455,11 +511,31 @@ class NonStringOperationProperties(unittest.TestCase):
 
         for_all(self, 60, body)
 
+    def test_the_command_line_rejects_the_node_and_goes_on_after_an_edit(self):
+        """init and run end normally, the node is REJECTED, and once its inputs are edited the run finishes."""
+        for operation in (["x"], {"k": 1}):
+            with self.subTest(operation=operation), Workspace() as ws:
+                graph = ws.path.with_name("graph.json")
+                graph.write_text(json.dumps({"version": "v", "nodes": [
+                    {"id": "a", "inputs": {"operation": operation, "text": "hi"}}, {"id": "b", "deps": ["a"], "inputs": {"text": "hi"}}]}),
+                    encoding="utf-8")
+
+                def command(*arguments):
+                    result = subprocess.run([sys.executable, "-B", str(RUNTIME_DIR / "workflow.py"), "--db", str(ws.path),
+                                             "--run-id", "r", *arguments], capture_output=True, encoding="utf-8", timeout=60)
+                    self.assertEqual((result.returncode, result.stderr), (0, ""), arguments)
+                    return [node["status"] for node in json.loads(result.stdout)["nodes"].values()]
+
+                self.assertEqual(command("init", str(graph)), ["PENDING", "PENDING"])
+                self.assertEqual(command("run"), ["REJECTED", "PENDING"])
+                command("edit", "a", json.dumps({"operation": "draft", "text": "hi"}))
+                self.assertEqual(command("run"), ["SUCCEEDED", "SUCCEEDED"])
+
 
 class TimeoutDispatchProperties(unittest.TestCase):
-    """Found in review of the linear-time scheduler: tasks picked in one pass were handed to the pool
-    only after the pass ended, so a deadline that passed during the pass (for example while a slow
-    approval was being prepared) still launched them after RUN_TIMEOUT had cancelled the run."""
+    """Found in review of the linear-time scheduler, before it was released: tasks picked in one pass were
+    handed to the pool only after the pass ended, so a deadline that passed during the pass (for example while
+    a slow approval was being prepared) still launched them after RUN_TIMEOUT had cancelled the run."""
 
     def run_recording_launches(self, eng, graph, approval_delay, timeout):
         launched_after_cancel, launched = [], []
@@ -494,7 +570,8 @@ class TimeoutDispatchProperties(unittest.TestCase):
         with Workspace() as ws:
             eng = ws.engine()
             eng.init("r", graph)
-            launched, late = self.run_recording_launches(eng, graph, 0.1, 0.05)
+            # Half a second is ample for the first launch even on a stalled machine; the approval takes twice that.
+            launched, late = self.run_recording_launches(eng, graph, 1.0, 0.5)
             self.assertEqual(late, [])
             self.assertEqual(launched, ["first"])
             state, events = check_state_invariants(self, eng, "r")
@@ -526,6 +603,56 @@ class TimeoutDispatchProperties(unittest.TestCase):
                 check_state_invariants(self, eng, "r")
 
         for_all(self, 60, body)
+
+
+    def test_no_task_starts_late_wherever_the_deadline_falls(self):
+        """A clock that moves only while the engine works on a node: the deadline also falls between picking a
+        task and starting it, which real time hits only by chance. The task then stays PENDING, untouched."""
+        def body(rng):
+            graph = random_dag(rng, 2, 8, kinds=("task", "task", "approval"))
+            for node in graph["nodes"]:
+                node["inputs"]["operation"] = rng.choice(("a", "b"))
+            timeout, late, launched = rng.uniform(0.5, 8), [], []
+
+            class Clock:
+                now = 0.0
+
+                def monotonic(self):
+                    return self.now
+
+            clock = Clock()
+            real_fingerprint = bjm_engine.Engine._fingerprint
+
+            def slow_fingerprint(*args):
+                clock.now += rng.choice((0, 0, 0.5, 2))
+                return real_fingerprint(*args)
+
+            class RecordingPool(bjm_engine.ThreadPoolExecutor):
+                def submit(self, fn, spec, inputs, **kwargs):
+                    launched.append(spec["id"])
+                    if clock.now >= timeout:
+                        late.append(spec["id"])
+                    return super().submit(fn, spec, inputs, **kwargs)
+
+            with Workspace() as ws:
+                eng = ws.engine()
+                eng.init("r", graph)
+                with patch.object(bjm_engine, "time", clock), \
+                        patch.object(bjm_engine.Engine, "_fingerprint", staticmethod(slow_fingerprint)), \
+                        patch.object(bjm_engine, "ThreadPoolExecutor", RecordingPool):
+                    eng.run("r", echo, workers=rng.randint(1, 4), worker_limits=rng.choice((None, {"a": 1})),
+                            timeout_seconds=timeout)
+                self.assertEqual(late, [])
+                state, events = check_state_invariants(self, eng, "r")
+                names = [event["event"] for event in events]
+                self.assertEqual([event["node_id"] for event in events if event["event"] == "STARTED"], launched)
+                if "RUN_TIMEOUT" in names:
+                    self.assertNotIn("STARTED", names[names.index("RUN_TIMEOUT"):])
+                for name, node in state["nodes"].items():
+                    if name not in launched and node["status"] == "PENDING":
+                        self.assertEqual(node["attempt"], 0, name)
+
+        for_all(self, 200, body)
 
 
 class ReviewerCallProperties(unittest.TestCase):
