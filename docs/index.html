@@ -370,7 +370,7 @@
             <strong>已实际验证的内容（v1.14.0：Linux 本地；v1.13.1：GitHub Actions 记录）</strong>
             <ul class="detail-list" style="margin-top:8px;">
               <li><strong>主套件 69 项</strong>：v1.14.0 在 Linux 本地用 Python 3.10、3.11、3.12、3.13 各全过 69 项（0 跳过）。v1.13.1 当时是 53 项，GitHub Actions 四个作业（run 47111987846）均成功：Ubuntu 各 53 项全过，Windows 跳过 1 项 <code>needs /dev/full</code>。</li>
-              <li><strong>图执行器 121 项</strong>：v1.14.0 在 Linux 本地全过 121 项（0 跳过），其中 36 项是这一版新增的（随机图和小图穷举、和 v1.13.1 的引擎逐条对照、中断与超时）。v1.13.1 当时是 85 项：Ubuntu 各 85 项全过，Windows 跳过 14 项。</li>
+              <li><strong>图执行器 127 项</strong>：v1.14.0 在 Linux 本地全过 127 项（0 跳过），其中 42 项是这一版新增的（随机图和小图穷举、和 v1.13.1 的引擎逐条对照、中断与超时）。v1.13.1 当时是 85 项：Ubuntu 各 85 项全过，Windows 跳过 14 项。</li>
               <li><strong>演示与跨版本库兼容</strong>：<code>demo.py</code> 在 v1.14.0 的 Linux 本地跑通；<code>PRAGMA user_version = 1</code> 不变，继续读 v0.1.9 及更早建出的运行库。</li>
               <li><strong>模块化与链接校验</strong>：<code>references/methods.md</code> 的 26 个 Agent Skills 0.6.19 模块链接在 v1.14.0 逐条核对存在（15 个模块带 20 份共享资料副本），9 个 <code>.sh</code> 在 git 里保留可执行权限位。</li>
             </ul>
@@ -403,8 +403,8 @@
               </tr>
               <tr>
                 <td>图执行器回归测试（<code>graph-runtime/tests/</code>）</td>
-                <td><span class="badge badge-ok">Linux 本地 121/121</span></td>
-                <td>v1.14.0 在 Linux 本地全过 121 项，含 <code>codex-review</code>、预算记账、中断收尾、审批审计、UTF-8 输出和随机图的规则核对；GitHub Actions 上的结果：还没有跑，开 PR 以后补记。</td>
+                <td><span class="badge badge-ok">Linux 本地 127/127</span></td>
+                <td>v1.14.0 在 Linux 本地全过 127 项，含 <code>codex-review</code>、预算记账、中断收尾、审批审计、UTF-8 输出和随机图的规则核对；GitHub Actions 上的结果：还没有跑，开 PR 以后补记。</td>
               </tr>
               <tr>
                 <td>Claude / Codex 并行审稿接入</td>

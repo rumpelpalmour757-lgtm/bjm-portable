@@ -10,6 +10,7 @@ must be identical event for event. With BJM_DIFF_BASE set, the tests are skipped
 missing and where it has this very engine, since comparing it with itself would show nothing.
 """
 
+from concurrent.futures import Future
 from contextlib import contextmanager
 import hashlib
 import importlib.util
@@ -19,6 +20,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from proptools import RUNTIME_DIR, for_all, random_dag
 
@@ -136,6 +138,48 @@ def _database():
         yield Path(directory) / "workflow.db"
 
 
+class _DirectPool:
+    """Runs each handler as it is handed over, so both engines find its outcome waiting at the same point."""
+
+    def __init__(self, max_workers):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *error):
+        return False
+
+    def submit(self, handler, *args, **kwargs):
+        future = Future()
+        try:
+            future.set_result(handler(*args, **kwargs))
+        except Exception as error:
+            future.set_exception(error)
+        return future
+
+
+@contextmanager
+def _slow_approvals(module, delays):
+    """A clock for the engine that moves only while an approval is being prepared, by the given time."""
+    class Clock:
+        now = 0.0
+
+        def monotonic(self):
+            return self.now
+
+    clock, prepare = Clock(), module.Engine._approval_content
+
+    def content(spec, nodes):
+        clock.now += delays[spec["id"]]
+        return prepare(spec, nodes)
+
+    with patch.object(module, "time", clock), patch.object(module, "ThreadPoolExecutor", _DirectPool), \
+            patch.object(module, "wait", lambda futures, **options: ([next(iter(futures))], None)), \
+            patch.object(module.Engine, "_approval_content", staticmethod(content)):
+        yield
+
+
 @unittest.skipIf(base_engine is None, no_base)
 class DifferentialProperties(unittest.TestCase):
     def test_same_events_and_states_as_base_engine(self):
@@ -166,6 +210,48 @@ class DifferentialProperties(unittest.TestCase):
             self.assertEqual(states[1], states[0])
 
         for_all(self, 150, body)
+
+    def test_a_call_that_failed_before_the_deadline_is_stored_as_failed(self):
+        """Found in review before v1.14.0: with every worker busy, the engine looked at the deadline before each
+        approval, so a slow "gate-a" cancelled the run, "gate-b" was not asked for, and "paid", which had failed
+        long before, became UNCERTAIN as if the deadline had cut it off."""
+        graph = {"version": "v", "nodes": [
+            {"id": "paid", "retry_safe": True, "retry_on_interrupt": False}, {"id": "later"},
+            {"id": "gate-a", "kind": "approval"}, {"id": "gate-b", "kind": "approval"}]}
+
+        def handler(spec, inputs):
+            raise RuntimeError("the provider said no")
+
+        for module in (base_engine, new_engine):
+            with self.subTest(engine=module.__name__), _database() as path, \
+                    _slow_approvals(module, {"gate-a": 2, "gate-b": 0}):
+                engine = module.Engine(path)
+                engine.init("r", graph)
+                nodes = engine.run("r", handler, workers=1, timeout_seconds=1)["nodes"]
+                self.assertEqual({name: node["status"] for name, node in nodes.items()},
+                                 {"paid": "FAILED", "later": "PENDING",
+                                  "gate-a": "AWAITING_APPROVAL", "gate-b": "AWAITING_APPROVAL"})
+
+    def test_same_events_when_the_deadline_passes_while_an_approval_is_prepared(self):
+        """The engine looks at the deadline where the base engine did. A look too many cancels the run early: an
+        approval is not asked for, and a call that had failed by then is stored as interrupted, not as failed."""
+        def body(rng):
+            graph, outcome, options, steps = _session(rng)
+            options.update(workers=rng.randint(1, 3), timeout_seconds=rng.choice((0.3, 1, 3)))
+            delays = {node["id"]: rng.choice((0, 0.5, 2)) for node in graph["nodes"]}
+            for node in graph["nodes"]:
+                # Few dependencies, so that several tasks and approvals wait at the same time.
+                node["deps"] = [dep for dep in node["deps"] if rng.random() < 0.2]
+                if node["retry_safe"] and node["kind"] == "task" and rng.random() < 0.5:
+                    node["retry_on_interrupt"] = False
+            logs = []
+            for module in (base_engine, new_engine):
+                with _database() as path, _slow_approvals(module, delays):
+                    logs.append(_replay(module, path, graph, outcome, options, steps))
+            self.assertEqual(logs[1][1], logs[0][1], "event logs differ")
+            self.assertEqual(logs[1][0], logs[0][0], "states or errors differ")
+
+        for_all(self, 300, body)
 
 
 if __name__ == "__main__":

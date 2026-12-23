@@ -41,8 +41,11 @@ def _optional_label(value, field):
 
 def _valid_cost(cost):
     """Return cost as a float when it is a finite nonnegative number, else None."""
-    if type(cost) in (int, float) and math.isfinite(float(cost)) and cost >= 0:
-        return float(cost)
+    try:
+        if type(cost) in (int, float) and math.isfinite(float(cost)) and cost >= 0:
+            return float(cost)
+    except OverflowError:
+        pass  # an integer too large for a float
     return None
 
 
@@ -86,6 +89,18 @@ def _is_input_rejected(exc):
     return isinstance(exc, InputRejected) or (
         isinstance(exc, ValueError) and type(exc).__name__ == "InputRejected"
     )
+
+
+def _error_text(exc, keep_message):
+    """What is stored for a failed attempt: the exception's type, or InputRejected with its message."""
+    text = type(exc).__name__
+    if keep_message:
+        try:
+            text = f"InputRejected: {exc}"
+        except Exception:
+            text = "InputRejected"  # its message cannot be read
+    # The database holds UTF-8 only, so a lone surrogate (an undecodable file name) is written as \udcxx.
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 SCHEMA = """
@@ -415,18 +430,28 @@ class Engine:
 
     def _record_future_outcome(self, db, run_id, future, node_id, attempt, spec, interrupted, estimate,
                                mirror=None):
-        """Store one finished attempt and return the cost charged for it; mirror, if given, follows."""
+        """Store one finished attempt and return the cost charged for it; mirror, if given, follows.
+
+        Whatever the handler returned or raised is the outcome of this node alone. An error let through
+        here would end the whole run and leave every started node RUNNING.
+        """
         mirror = {} if mirror is None else mirror
         try:
-            output = _json(future.result())
-            output.encode("utf-8")
-        except Exception as exc:
+            # exception() hands over what the handler raised, sys.exit() and KeyboardInterrupt included;
+            # result() would raise those two here, as if the run itself had been told to stop.
+            exc = future.exception()
+            if exc is None:
+                output = _json(future.result())
+                output.encode("utf-8")
+        except Exception as unusable:
+            exc = unusable
+        if exc is not None:
             # After a run timeout or an interrupt, retry_on_interrupt decides whether the node may be
             # edited and rerun (FAILED) or must wait for the operator (UNCERTAIN), as it does in _recover.
             safe = _can_retry_interrupted(spec) if interrupted else spec["retry_safe"]
             state = "REJECTED" if _is_input_rejected(exc) else ("FAILED" if safe else "UNCERTAIN")
             # Adapters write InputRejected messages themselves, so they are kept to say what to fix.
-            error = f"InputRejected: {exc}" if state == "REJECTED" else type(exc).__name__
+            error = _error_text(exc, state == "REJECTED")
             # InputRejected promises no external effect, so no estimate is charged for it.
             cost = _cost_details(_valid_cost(getattr(exc, "cost_usd", None)),
                                  None if state == "REJECTED" else estimate)
@@ -595,16 +620,19 @@ class Engine:
                 ready["approval"] = []
                 position = 0
                 # Once every worker is busy or the budget is spent, no further task starts in this
-                # pass, so the rest are not visited one by one; a full scan would only have checked
-                # the deadline at each of them, which happens once before the next approval instead.
+                # pass, so the rest are not visited one by one. A full scan would only have checked the
+                # deadline at each of them; here one check stands for all that lie between two approvals.
                 blocked = False
+                passed = 0  # once blocked: how many of the tasks a full scan would have come past
                 for number, index in enumerate(approvals):
                     while position < len(tasks) and tasks[position] < index:
                         if blocked:
-                            if timed_out():
+                            before = bisect.bisect_left(tasks, index)
+                            if before > passed and timed_out():
                                 launch(submit)
                                 ready["approval"].extend(approvals[number:])
                                 return
+                            passed = before
                             break
                         outcome = start_task(position, submit)
                         if outcome == "halt":
@@ -612,6 +640,7 @@ class Engine:
                             return
                         if outcome == "blocked":
                             blocked = True
+                            passed = position + 1
                         elif outcome == "skipped":
                             position += 1
                     # Tasks before this approval start before it is prepared, as in a full scan.
@@ -621,13 +650,15 @@ class Engine:
                     ask_for_approval(names[index])
                 while position < len(tasks):
                     if blocked:
-                        timed_out()
+                        if len(tasks) > passed:
+                            timed_out()
                         return
                     outcome = start_task(position, submit)
                     if outcome == "halt":
                         return
                     if outcome == "blocked":
                         blocked = True
+                        passed = position + 1
                     elif outcome == "skipped":
                         position += 1
 

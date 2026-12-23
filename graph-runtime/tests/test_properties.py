@@ -487,6 +487,83 @@ class OutputEncodingProperties(unittest.TestCase):
         for_all(self, 120, body)
 
 
+class HandlerOutcomeProperties(unittest.TestCase):
+    """v1.14.0: sys.exit() in a handler, an InputRejected message that is not valid UTF-8 and a cost too large
+    for a float each ended the whole run and left every started node RUNNING; a handler that raised
+    KeyboardInterrupt itself made the run spin for ever."""
+
+    def test_whatever_a_handler_does_settles_its_own_node_and_the_run_goes_on(self):
+        class Unreadable(bjm_engine.InputRejected):
+            def __str__(self):
+                raise RuntimeError("no text")
+
+        def charged(error, cost):
+            error.cost_usd = cost
+            return error
+
+        def body(rng):
+            graph = random_dag(rng, 1, 7)
+            message = random_text(rng, MIXED) + rng.choice(("", "\udcff.txt", "\ud800", "\x00"))
+            huge = rng.choice((1, -1)) * 10 ** rng.randint(309, 4000)
+            # What a handler can end with: the value it returns or the error it raises, and what is stored for it.
+            endings = (
+                ({"ok": True}, None),
+                ({"cost_usd": huge}, None),
+                (SystemExit(rng.choice((None, 0, 3, "stop"))), "SystemExit"),
+                (KeyboardInterrupt(), "KeyboardInterrupt"),
+                (GeneratorExit(), "GeneratorExit"),
+                (charged(OSError("x"), huge), "OSError"),
+                (bjm_engine.InputRejected(message),
+                 "InputRejected: " + "".join(f"\\u{ord(c):04x}" if "\ud800" <= c <= "\udfff" else c for c in message)),
+                (Unreadable(), "InputRejected"),
+            )
+            ending = {}
+            for node in graph["nodes"]:
+                node["retry_safe"] = rng.random() < 0.5
+                ending[node["id"]] = rng.choice(endings + endings[:1] * 6)
+
+            def handler(spec, inputs):
+                value, _ = ending[spec["id"]]
+                if isinstance(value, BaseException):
+                    raise value
+                return value
+
+            def settle(*args):
+                raise AssertionError("an error of the handler was taken for an interrupt of the run")
+
+            with Workspace() as ws:
+                eng = ws.engine()
+                eng.init("r", graph)
+                eng._settle_interrupted = settle
+                for _ in range(2):  # the second run finds nothing left to start
+                    try:
+                        state = eng.run("r", handler, workers=rng.randint(1, 4), max_cost_usd=1)
+                    except BaseException as error:
+                        self.fail(f"the run ended with {error!r}")
+                specs = {node["id"]: node for node in graph["nodes"]}
+                for name, node in state["nodes"].items():
+                    _, error = ending[name]
+                    if any(state["nodes"][dep]["status"] != "SUCCEEDED" for dep in specs[name]["deps"]):
+                        want = ("PENDING", 0, None)
+                    elif error is None:
+                        want = ("SUCCEEDED", 1, None)
+                    elif error.startswith("InputRejected"):
+                        want = ("REJECTED", 1, error)
+                    else:
+                        want = ("FAILED" if specs[name]["retry_safe"] else "UNCERTAIN", 1, error)
+                    self.assertEqual((node["status"], node["attempt"], node["error"]), want, name)
+                self.assertEqual(recorded_cost(eng, "r"), 0)
+                # A node that is to be changed can be changed, and then runs.
+                for name, node in state["nodes"].items():
+                    if node["status"] in ("FAILED", "REJECTED"):
+                        ending[name] = endings[0]
+                        eng.edit("r", name, {"value": "changed"})
+                        self.assertEqual(eng.run("r", handler)["nodes"][name]["status"], "SUCCEEDED")
+                        break
+
+        for_all(self, 200, body)
+
+
 class NonStringOperationProperties(unittest.TestCase):
     """Counterexample found while writing these tests: an unhashable inputs.operation (a list or an
     object) crashed run() after the handler had started, leaving the node RUNNING for good, and made

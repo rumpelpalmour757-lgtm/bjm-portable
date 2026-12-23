@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Show that each property test would have caught the bug it is named after.
 
-For every fixed bug listed below, and for two checks that never failed on record (marked "guard"), the script copies the repository to a temporary directory,
-puts the old behaviour back into the current code (a small textual patch that must match exactly
-once), runs the property test written for that bug, and records whether it fails and which seeds
-fail. It also runs the same tests on the unpatched copy, which must pass. Nothing in the working
+For every fixed bug listed below, and for a few checks that never failed on record (marked "guard"), the
+script copies the repository to a temporary directory, puts the old behaviour back into the current code
+(a small textual patch that must match exactly once), runs the property test written for that bug, and
+records whether it fails and which seeds fail. It also runs the same tests on the unpatched copy, which must pass. Nothing in the working
 tree is changed.
 
     python3 -B tools/mutation_replay.py            # table
@@ -43,11 +43,10 @@ MUTATIONS = [
        "            pass")],
      (RUNTIME_TESTS, "test_properties.ApprovalProperties")),
     ("an output with a lone surrogate stopped the run and left the node RUNNING", "v1.8.1",
-     [("graph-runtime/engine.py", '            output.encode("utf-8")\n', "")],
+     [("graph-runtime/engine.py", '                output.encode("utf-8")\n', "")],
      (RUNTIME_TESTS, "test_properties.OutputEncodingProperties")),
     ("InputRejected lost its reason", "v1.8.1",
-     [("graph-runtime/engine.py", 'error = f"InputRejected: {exc}" if state == "REJECTED" else type(exc).__name__',
-       "error = type(exc).__name__")],
+     [("graph-runtime/engine.py", 'error = _error_text(exc, state == "REJECTED")', "error = _error_text(exc, False)")],
      (RUNTIME_TESTS, "test_properties.InterruptProperties")),
     ("retry_on_interrupt was ignored after a cancel", "v1.13.1",
      [("graph-runtime/engine.py", 'return spec["retry_safe"] and spec.get("retry_on_interrupt", True)',
@@ -127,7 +126,34 @@ MUTATIONS = [
      [("scripts/blind_review.py", '    if "%" in value:\n', "    if False:\n")], (SCRIPT_TESTS, MARKERS)),
     ("\\uXXXX and escaped line breaks in JSON hid a marker", "v1.14.0",
      [("scripts/blind_review.py", '    if "\\\\" in value:\n', "    if False:\n")], (SCRIPT_TESTS, MARKERS)),
-    # The next three were never released: the rewritten scheduler had them while it was being developed.
+    ("sys.exit() in a handler ended the run, KeyboardInterrupt from a handler kept it spinning", "v1.14.0",
+     [("graph-runtime/engine.py", "            exc = future.exception()\n", "            exc = future.result() and None\n")],
+     (RUNTIME_TESTS, "test_properties.HandlerOutcomeProperties")),
+    ("an InputRejected message with a lone surrogate stopped the run and left its nodes RUNNING", "v1.14.0",
+     [("graph-runtime/engine.py", 'return text.encode("utf-8", "backslashreplace").decode("utf-8")', "return text")],
+     (RUNTIME_TESTS, "test_properties.HandlerOutcomeProperties")),
+    ("a cost too large for a float stopped the run and left its nodes RUNNING", "v1.14.0",
+     [("graph-runtime/engine.py", "    except OverflowError:\n        pass", "    except ZeroDivisionError:\n        pass")],
+     (RUNTIME_TESTS, "test_properties.HandlerOutcomeProperties")),
+    ("a result was saved only with the next write", "guard",
+     [("graph-runtime/engine.py", "                        db.commit()\n                        del futures[future]\n                        if group",
+       "                        del futures[future]\n                        if group")],
+     (RUNTIME_TESTS, "test_scheduling.SchedulingTests.test_a_result_is_saved_while_other_tasks_still_run")),
+    ("a cancel from outside did not stop further tasks from starting", "guard",
+     [("graph-runtime/engine.py", "if not timed_out() and not effective_cancel.is_set():", "if not timed_out():")],
+     (RUNTIME_TESTS, "test_scheduling.SchedulingTests.test_nothing_starts_after_a_cancel_from_outside")),
+    ("approvals were saved only at the end of a pass", "guard",
+     [("graph-runtime/engine.py", '''"AWAITING_APPROVAL", fingerprint=fingerprint)
+                db.commit()
+''', '''"AWAITING_APPROVAL", fingerprint=fingerprint)
+''')],
+     (RUNTIME_TESTS, "test_scheduling.SchedulingTests.test_an_approval_is_saved_before_the_next_one_is_prepared")),
+    ("the deadline was not checked at tasks that have to wait", "guard",
+     [("graph-runtime/engine.py", "if before > passed and timed_out():", "if False:"),
+      ("graph-runtime/engine.py", "if len(tasks) > passed:", "if False:")],
+     (RUNTIME_TESTS, "test_differential.DifferentialProperties"
+                     ".test_same_events_when_the_deadline_passes_while_an_approval_is_prepared")),
+    # The next four were never released: the rewritten scheduler had them while it was being developed.
     ("picked tasks were started only after the pass, past the deadline too", "v1.14.0 (dev)",
      [("graph-runtime/engine.py", "                    if timed_out():\n                        for node_id, _attempt",
        "                    if False:\n                        for node_id, _attempt"),
@@ -150,6 +176,10 @@ MUTATIONS = [
        '                            self._event(db, run_id, name, "STARTED", attempt=number, fingerprint=mark)\n'
        "                    node_id, attempt, spec, group, inputs, fingerprint = submit.pop(0)\n")],
      (RUNTIME_TESTS, "test_properties.InterruptProperties")),
+    ("the deadline was checked before every approval once no task could start", "v1.14.0 (dev)",
+     [("graph-runtime/engine.py", "if before > passed and timed_out():", "if timed_out():")],
+     (RUNTIME_TESTS, "test_differential.DifferentialProperties"
+                     ".test_same_events_when_the_deadline_passes_while_an_approval_is_prepared")),
 ]
 
 SEED = re.compile(r"\(seed=(\d+)\)")
@@ -184,6 +214,11 @@ def main():
                 if count != 1:
                     raise SystemExit(f"{bug}: expected one match in {path}, found {count}")
                 file.write_text(text.replace(current, old), encoding="utf-8")
+                try:
+                    # Code that no longer compiles fails every test and would show nothing.
+                    compile(file.read_text(encoding="utf-8"), path, "exec")
+                except SyntaxError as error:
+                    raise SystemExit(f"{bug}: the patch breaks {path}: {error}") from error
             code, seeds, output = run_tests(root, directory, target)
         rows.append({"bug": bug, "fixed_in": release, "test": target, "passes_on_current_code": clean_code == 0,
                      "fails_with_bug_restored": code != 0, "failing_seeds": seeds,
