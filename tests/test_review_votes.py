@@ -31,9 +31,9 @@ class ReviewVotesTests(unittest.TestCase):
                         encoding="utf-8")
         return path
 
-    def run_cli(self, expected):
+    def run_cli(self, expected, *extra):
         result = subprocess.run(
-            [sys.executable, "-B", str(PACKAGE / "scripts/check_review_votes.py"), str(self.manifest)],
+            [sys.executable, "-B", str(PACKAGE / "scripts/check_review_votes.py"), str(self.manifest), *extra],
             cwd=PACKAGE, capture_output=True, text=True, encoding="utf-8", timeout=10,
         )
         self.assertEqual(result.returncode, expected, result.stderr)
@@ -118,3 +118,65 @@ class ReviewVotesTests(unittest.TestCase):
         self.write_roster("judge")
         self.write_vote("judge")
         self.assertEqual(self.run_cli(0), {"accepted": ["judge"], "needs_ballot": {}})
+
+    def swapped_pair(self):
+        """Prepare one comparison in both orders; return the key path and the digest where each version is A."""
+        for name, text in (("brief", "Judge clarity."), ("base", "Open at nine."),
+                           ("candidate", "Hours start at 09:00.")):
+            (self.root / f"{name}.txt").write_text(text, encoding="utf-8")
+        key = self.root / "key.json"
+        subprocess.run(
+            [sys.executable, "-B", str(PACKAGE / "scripts/blind_review.py"),
+             str(self.root / "base.txt"), str(self.root / "candidate.txt"),
+             "--brief", str(self.root / "brief.txt"), "--key-out", str(key),
+             "--packet-out", str(self.root / "one.json"), "--swapped-packet-out", str(self.root / "two.json")],
+            check=True, capture_output=True, timeout=10,
+        )
+        entry = json.loads(key.read_bytes())
+        return key, {side["roles"]["A"]: side["packet_sha256"] for side in (entry, entry["swapped"])}
+
+    def roster_of(self, digests):
+        self.manifest.write_text(json.dumps({"reviewers": {
+            name: {"packet_sha256": digest, "vote_file": f"{name}.json"} for name, digest in digests.items()
+        }}), encoding="utf-8")
+
+    def test_the_count_shows_a_judge_that_follows_position(self):
+        key, first = self.swapped_pair()
+        self.roster_of({"j1": first["baseline"], "j2": first["candidate"]})
+        for name, digest in (("j1", first["baseline"]), ("j2", first["candidate"])):
+            self.write_vote(name, digest=digest, choice="A")
+        self.assertEqual(self.run_cli(0, "--key", str(key))["tally"], {
+            "versions": {"baseline": 1, "candidate": 1, "tie": 0}, "labels": {"A": 2, "B": 0, "tie": 0},
+            "by_first": {"baseline": {"baseline": 1, "candidate": 0, "tie": 0},
+                         "candidate": {"baseline": 0, "candidate": 1, "tie": 0}},
+        })
+
+    def test_the_count_follows_the_version_through_a_swap(self):
+        key, first = self.swapped_pair()
+        self.roster_of({"j1": first["baseline"], "j2": first["candidate"], "j3": first["candidate"]})
+        self.write_vote("j1", digest=first["baseline"], choice="B")
+        self.write_vote("j2", digest=first["candidate"], choice="A")
+        self.write_vote("j3", digest=first["candidate"], choice="tie")
+        tally = self.run_cli(0, "--key", str(key))["tally"]
+        self.assertEqual(tally["versions"], {"baseline": 0, "candidate": 2, "tie": 1})
+        self.assertEqual(tally["labels"], {"A": 1, "B": 1, "tie": 1})
+
+    def test_nothing_is_unblinded_while_a_ballot_is_missing(self):
+        key, first = self.swapped_pair()
+        self.roster_of({"j1": first["baseline"], "j2": first["candidate"]})
+        self.write_vote("j1", digest=first["baseline"], choice="A")
+        report = self.run_cli(1, "--key", str(key))
+        self.assertIsNone(report["tally"])
+        self.assertEqual(report["needs_ballot"], {"j2": "missing"})
+        self.assertNotIn("tally", self.run_cli(1))
+
+    def test_refuses_keys_that_do_not_cover_the_roster(self):
+        key, first = self.swapped_pair()
+        self.roster_of({"j1": first["baseline"], "stray": "0" * 64})
+        self.assertIn("stray", self.run_cli(2, "--key", str(key)))
+        entry = json.loads(key.read_bytes())
+        for broken in ({**entry, "roles": {"A": "baseline", "B": "baseline"}}, {**entry, "swapped": 1}, [], None,
+                       {**entry, "swapped": {**entry["swapped"], "packet_sha256": entry["packet_sha256"]}}):
+            with self.subTest(broken=broken):
+                key.write_text(json.dumps(broken), encoding="utf-8")
+                self.assertIn("mapping file", self.run_cli(2, "--key", str(key)))
