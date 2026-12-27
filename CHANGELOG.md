@@ -2,6 +2,12 @@
 
 日期按台北时间（UTC+8）记。指向 `docs/releases/` 和 `.github/` 的链接在仓库里能打开；发布的 ZIP 里没有这两个目录。
 
+## 未发布
+
+- 任务图带 BOM 也能读（`graph-runtime/workflow.py`）：旧版 Windows PowerShell（5.1）存的 UTF-8 文件开头有 BOM，`init` 原来报错退出；现在和收票脚本一样照常读。
+- `timeout_seconds` 写成几百位的整数时（`graph-runtime/reviewers.py`），原来打出 Python 内部错误；现在和别的超出范围的数一样，报 `must be > 0 and <= 3600 seconds`。
+- 更正 v1.14.0 一节里自动合并开关的说法：`AUTO_MERGE` 要设为 `on` 才启用，原来写反了。
+
 ## v1.14.0
 
 2026-12-23 整理。图执行器调度大图更快，修掉几处会让运行卡住的毛病；匿名对照脚本能认出 JSON 里转义过的标记；多了一份排查 Agent 执行流程的技能。协议（`BJM-AIC-1.3`）、检查点格式、内置 Agent Skills `0.6.19` 和 SQLite 表结构（`PRAGMA user_version = 1`）都没有变，同一个运行库可以在 v1.13.1 和这一版之间来回续跑（两种情形除外，v1.13.1 遇到会报错退出：有节点的 `operation` 写成列表或对象、又还没跑完；处理函数报的 `cost_usd` 超出浮点数范围，不管是单独一笔，还是几笔加起来）。图执行器记为 `v0.2.2`。
@@ -16,7 +22,7 @@
 - 说明补了三处（`graph-runtime/README.md`）：运行期间不要删除 `<数据库文件名>.lock`，这一版起后果更重——删掉以后 `edit` 会被接受，还没轮到的节点却仍按旧稿做，库里存的是新稿，也没有提示（v1.13.1 每一轮都重读库，会用新稿）；极少数情况下中断会让进程停住，多半再按两三次 Ctrl-C 就能退出，个别位置只能从外面结束进程（v1.13.1 也一样，这一版没有改）；派发中途出错时留下什么。
 - `THIRD-PARTY-NOTICES.md`：许可范围补上 `.agents/`、`docs/`、`tools/`、`benchmarks/` 和 `.github/`；新技能的来源链接记进“只作参考”一节，并写明没有对照过。
 - 测试：主套件从 53 项加到 69 项，图执行器从 85 项加到 128 项。新加的把以前各版修过的一部分 bug 改写成对一整类输入成立的规则，用固定种子的随机输入去撞（两处 `test_properties.py`）；小图用穷举（`test_invariants.py`）；再和 v1.13.1 的引擎逐条对照事件（`test_differential.py`，旧引擎的原样副本放在 `graph-runtime/tests/engine_v0_2_1.py`，只给这项测试用）。旧测试改了两处：`test_v021_fixes.py` 里给进程发中断信号的一项，在后台跑测试时会误报，改成先恢复中断信号；`test_v020_features.py` 里两项要用到完整的迁移包，单独解压 `graph-runtime/` 时跳过，写明原因。断言没有放宽。
-- 只在仓库里、不进 ZIP 的几样：`tools/VERIFICATION.md`（每条规则怎么验证，找到过哪些反例）、`tools/mutation_replay.py`（把旧 bug 放回去，确认测试抓得到）、`benchmarks/bench_engine.py`（量调度用时），以及 `.github/workflows/auto-merge.yml`（`claude/` 开头分支的 PR 测试通过后自动合并，仓库变量 `AUTO_MERGE` 设为 `off` 就关掉）。
+- 只在仓库里、不进 ZIP 的几样：`tools/VERIFICATION.md`（每条规则怎么验证，找到过哪些反例）、`tools/mutation_replay.py`（把旧 bug 放回去，确认测试抓得到）、`benchmarks/bench_engine.py`（量调度用时），以及 `.github/workflows/auto-merge.yml`（`claude/` 开头分支的 PR 测试通过后自动合并，仓库变量 `AUTO_MERGE` 设为 `on` 才启用，设为 `off` 或不设就是关）。
 - 版本号：`README.md`、`SKILL.md`、`graph-runtime/README.md`、`docs/index.html`、`docs/app.js` 和首页的版本、测试数、下载按钮三个 SVG 改成 v1.14.0 / 图执行器 v0.2.2 / 69 + 128 项，新增 `docs/releases/v1.14.0.md`（在仓库里，不在 ZIP 里）。
 - 用起来会不一样的地方：JSON 产出里转义过的标记现在会被拦下，退出码 1，不出材料；`inputs.operation` 写成列表或对象时，`init` 不再报错，`run` 时记为 `REJECTED`；自己写的处理函数里调用 `sys.exit()` 或抛出 `KeyboardInterrupt`，`run` 不再跟着退出或停不下来，只把那个节点记为失败；`edit` 报错里点名的节点固定下来了；运行期间删掉锁文件再 `edit`（本来就不该这么做），结果按旧稿做，v1.13.1 会用新稿。命令、选项、退出码和事件字段都没有变。
 - 测试与验证：

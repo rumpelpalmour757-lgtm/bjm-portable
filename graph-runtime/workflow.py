@@ -272,7 +272,8 @@ def main():
         engine = Engine(args.db, initialize=args.command == "init")
         run_id = args.run_id
         if args.command == "init":
-            graph = json.loads(args.graph.read_text(encoding="utf-8"))
+            # utf-8-sig accepts the byte order mark that Windows PowerShell 5.1 writes for "UTF8".
+            graph = json.loads(args.graph.read_text(encoding="utf-8-sig"))
             engine.init(run_id, graph, check=lambda nodes: check_review_nodes(nodes, "correct the graph"))
         elif args.command == "run":
             if args.fail_before and args.fail_before not in engine.status(run_id)["nodes"]:
