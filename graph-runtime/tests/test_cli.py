@@ -58,6 +58,23 @@ class WorkflowCLITest(unittest.TestCase):
         graph.write_text(json.dumps({"version": "test-graph", "nodes": nodes}), encoding="utf-8")
         return str(graph)
 
+    def test_init_reads_a_graph_with_a_byte_order_mark(self):
+        graph = Path(self.write_graph([{"id": "draft", "inputs": {"text": "稿件"}}]))
+        graph.write_bytes(b"\xef\xbb\xbf" + graph.read_bytes())
+        self.assertEqual(list(self.cli("init", str(graph))["nodes"]), ["draft"])
+
+    def test_init_refuses_a_timeout_too_large_for_a_float(self):
+        for operation in ("claude-review", "codex-review"):
+            with self.subTest(operation=operation):
+                graph = self.write_graph([
+                    {"id": "draft", "inputs": {"text": "稿件"}},
+                    {"id": "review", "deps": ["draft"], "inputs": {
+                        "operation": operation, "model": "sonnet", "focus": "clarity", "timeout_seconds": 10 ** 400}},
+                ])
+                error = self.cli("init", graph, expected=2)
+                self.assertIn("timeout_seconds must be > 0 and <= 3600 seconds", error)
+                self.assertNotIn("Traceback", error)
+
     def test_only_init_prepares_an_empty_database(self):
         db_path = self.workspace / "workflow.db"
         db_path.touch()

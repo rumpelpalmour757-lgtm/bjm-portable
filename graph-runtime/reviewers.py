@@ -105,7 +105,10 @@ def validate_timeout(value, *, default=DEFAULT_TIMEOUT_SECONDS, label="timeout_s
         return float(default)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{label} must be a positive number")
-    numeric = float(value)
+    try:
+        numeric = float(value)
+    except OverflowError:  # an integer too large for a float
+        numeric = math.inf
     if not math.isfinite(numeric) or numeric <= 0 or numeric > MAX_TIMEOUT_SECONDS:
         raise ValueError(f"{label} must be > 0 and <= {int(MAX_TIMEOUT_SECONDS)} seconds")
     return numeric
