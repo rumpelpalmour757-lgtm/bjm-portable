@@ -26,6 +26,7 @@ MAX_TIMEOUT_SECONDS = 3600.0
 CODEX_REASONING_LEVELS = ("low", "medium", "high", "xhigh")
 CODEX_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$")
 WINDOWS_BATCH_SUFFIXES = (".bat", ".cmd")
+ORPHAN_GRACE_SECONDS = 5.0
 
 SCHEMA = {
     "type": "object",
@@ -200,9 +201,31 @@ def normalize_executable(executable, *, label="reviewer", launch_error_cls=Revie
     return cmd
 
 
+def _leader_exited(proc):
+    """Tell whether the started process itself has ended, leaving it unreaped where the platform allows.
+
+    While it is unreaped its process-group ID cannot be reused, so killing the group stays safe.
+    """
+    if proc.returncode is not None:
+        return True
+    if hasattr(os, "waitid"):
+        try:
+            return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+        except ChildProcessError:
+            return True
+    return proc.poll() is not None  # macOS before Python 3.13
+
+
+def _kill_group(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):  # macOS reports EPERM for a group that holds only zombies
+        pass
+
+
 def terminate_process_tree(proc):
     """Forcefully terminate a subprocess and any descendants across Windows and POSIX."""
-    if proc.poll() is not None:
+    if proc.returncode is not None or (os.name == "nt" and proc.poll() is not None):
         return
     try:
         if os.name == "nt":
@@ -215,10 +238,7 @@ def terminate_process_tree(proc):
             if proc.poll() is None:
                 proc.kill()
         else:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            _kill_group(proc)
             if proc.poll() is None:
                 proc.kill()
     except OSError:
@@ -281,12 +301,24 @@ def run_subprocess_cancellable(
     waiter.start()
 
     deadline = time.monotonic() + float(timeout)
+    orphans_due = None
     try:
         while not done.wait(0.05):
             if cancel_event is not None and cancel_event.is_set():
                 terminate_process_tree(proc)
                 done.wait(5)
                 raise ReviewCancelled("review cancelled")
+            if os.name != "nt" and orphans_due != math.inf and _leader_exited(proc):
+                # The CLI has ended, but a process it left behind still holds its output open. Close that
+                # group after a short grace, so a finished (and paid) report is not lost to the timeout.
+                now = time.monotonic()
+                if orphans_due is None:
+                    orphans_due = min(now + ORPHAN_GRACE_SECONDS, deadline)
+                if now >= orphans_due:
+                    orphans_due = math.inf
+                    _kill_group(proc)
+                    if done.wait(5):
+                        break
             if time.monotonic() >= deadline:
                 terminate_process_tree(proc)
                 done.wait(5)

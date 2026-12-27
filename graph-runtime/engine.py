@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 import bisect
+import difflib
 import hashlib
 import hmac
 import inspect
@@ -153,6 +154,33 @@ def _approval_token():
     return "bjm_" + secrets.token_urlsafe(24)
 
 
+NODE_KEYS = ("id", "kind", "deps", "inputs", "retry_safe", "retry_on_interrupt")
+NODE_KEY_ALIASES = {
+    "dependencies": "deps", "depends": "deps", "depends_on": "deps", "needs": "deps", "requires": "deps",
+    "after": "deps",
+}
+
+
+def _misspelled_node_key(entry):
+    """Find a key that looks like a mistyped or borrowed name for one the engine reads.
+
+    Dropping such a key silently would drop a dependency or an approval gate. Any other key
+    (a title, a note) is still ignored.
+    """
+    for key, value in entry.items():
+        if not isinstance(key, str) or key in NODE_KEYS:
+            continue
+        name = key.strip().lower().replace("-", "_")
+        meant = name if name in NODE_KEYS else NODE_KEY_ALIASES.get(name)
+        if name == "type" and value in ("task", "approval"):
+            meant = "kind"
+        if meant is None:
+            meant = next(iter(difflib.get_close_matches(name, NODE_KEYS, n=1, cutoff=0.8)), None)
+        if meant is not None:
+            return key, meant
+    return None
+
+
 def _validated_graph(graph):
     if not isinstance(graph, dict) or not isinstance(graph.get("version"), str) or not graph["version"].strip():
         raise ValueError("graph.version must be a nonempty string")
@@ -165,6 +193,9 @@ def _validated_graph(graph):
         node_id = entry.get("id")
         if not isinstance(node_id, str) or not node_id.strip() or node_id in nodes:
             raise ValueError("node IDs must be nonempty and unique")
+        misspelled = _misspelled_node_key(entry)
+        if misspelled is not None:
+            raise ValueError(f"unknown key {misspelled[0]!r} on node {node_id}; did you mean {misspelled[1]!r}?")
         kind = entry.get("kind", "task")
         deps, inputs = entry.get("deps", []), entry.get("inputs", {})
         retry_safe = entry.get("retry_safe", False)
