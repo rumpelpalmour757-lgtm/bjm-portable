@@ -268,6 +268,11 @@ def _unique_keys(pairs):
     return result
 
 
+def _read_json(path):
+    # utf-8-sig accepts the byte order mark that Windows PowerShell 5.1 writes for "UTF8".
+    return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_keys)
+
+
 def _utf8_stdio():
     import sys
 
@@ -297,9 +302,11 @@ def main():
         if args.command == "route":
             result = route(args.intent, args.domain, args.complex)
         elif args.command == "evaluate":
-            result = evaluate(json.loads(args.state.read_text(encoding="utf-8"), object_pairs_hook=_unique_keys))
+            result = evaluate(_read_json(args.state))
         else:
             result = fingerprint(args.files)
+    except RecursionError:
+        parser.exit(2, "workflow: checkpoint JSON is nested too deeply\n")
     except (OSError, TypeError, ValueError) as error:
         parser.exit(2, f"workflow: {error}\n")
     print(json.dumps(result, ensure_ascii=False, indent=2))

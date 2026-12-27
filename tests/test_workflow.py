@@ -346,6 +346,22 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(process.stdout, "")
         self.assertIn("duplicate JSON key: 'stop_reason'", process.stderr)
 
+    def test_evaluate_accepts_a_byte_order_mark(self):
+        with tempfile.TemporaryDirectory() as folder:
+            checkpoint = Path(folder, "checkpoint.json")
+            checkpoint.write_text(json.dumps(task_state()), encoding="utf-8-sig")
+            process = self.invoke("evaluate", str(checkpoint))
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertEqual(json.loads(process.stdout), workflow.evaluate(task_state()))
+
+    def test_evaluate_reports_json_that_is_nested_too_deeply(self):
+        with tempfile.TemporaryDirectory() as folder:
+            checkpoint = Path(folder, "checkpoint.json")
+            checkpoint.write_text("[" * 200_000, encoding="utf-8")
+            process = self.invoke("evaluate", str(checkpoint))
+        self.assertEqual((process.returncode, process.stdout), (2, ""))
+        self.assertEqual(process.stderr, "workflow: checkpoint JSON is nested too deeply\n")
+
     def test_evaluate_blocks_when_required_source_version_is_missing(self):
         state = task_state()
         del state["versions"]["manuscript"]
