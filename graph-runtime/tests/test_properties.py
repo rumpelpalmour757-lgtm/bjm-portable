@@ -203,6 +203,42 @@ class BudgetProperties(unittest.TestCase):
 
         for_all(self, 80, body)
 
+    def test_a_budget_worth_n_calls_starts_n_calls(self):
+        """v1.14.0 and before: costs were added as floats, so three calls at 0.7 came to less than 2.1 and a
+        fourth paid call started."""
+        def start_calls(cents, calls, stop_after, reported):
+            price, limit = cents / 100, cents * calls / 100
+            started = []
+
+            def handler(spec, inputs):
+                started.append(spec["id"])
+                return {"cost_usd": price} if reported else {"done": True}
+
+            options = {"max_cost_usd": limit, "cost_estimates": None if reported else {"paid": price}}
+            with Workspace() as ws:
+                eng = ws.engine()
+                eng.init("r", {"version": "v", "nodes": [
+                    {"id": f"t{index:02}", "inputs": {"operation": "paid"}} for index in range(calls + 3)]})
+                if stop_after:
+                    # The total read back from the events at the next run must be as exact as the running one.
+                    eng.run("r", handler, 1, max_cost_usd=cents * stop_after / 100,
+                            cost_estimates=options["cost_estimates"])
+                eng.run("r", handler, 1, **options)
+                eng.run("r", handler, 1, **options)
+                self.assertEqual(len(started), calls, (price, limit, stop_after, reported))
+                reached = [event["details"] for event in eng.events("r") if event["event"] == "BUDGET_REACHED"]
+                self.assertEqual(reached[-1], {"cost_usd": limit, "max_cost_usd": limit})
+
+        for cents, calls in ((70, 3), (10, 10), (10, 8)):
+            with self.subTest(cents=cents, calls=calls):
+                start_calls(cents, calls, 0, False)
+
+        def body(rng):
+            calls = rng.randint(1, 12)
+            start_calls(rng.randint(1, 500), calls, rng.randint(0, calls - 1), rng.random() < 0.5)
+
+        for_all(self, 80, body)
+
     def test_costs_too_large_to_add_up_count_as_the_largest_float(self):
         """v1.14.0: two reported costs that fit a float one by one but not together ended every later run, and with a
         budget already this one."""

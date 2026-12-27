@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from decimal import Context, Decimal
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 import bisect
@@ -59,12 +60,27 @@ def _raised_cost(exc):
         return None
 
 
+# Amounts are added as the decimals people write, in a context of its own: as floats, three charges of 0.7
+# come to less than 2.1, so a budget of 2.1 would let a fourth paid call through.
+_MONEY = Context(prec=60, traps=[])
+
+
+def _amount(cost):
+    """A finite nonnegative float as the decimal it is written as: 0.7, not 0.69999999999999995559."""
+    return Decimal(repr(float(cost)))
+
+
 def _total_cost(costs):
-    """Their sum; amounts that no longer fit a float together count as the largest float."""
-    try:
-        return math.fsum(costs)
-    except OverflowError:
-        return sys.float_info.max
+    """Their exact decimal sum."""
+    total = Decimal(0)
+    for cost in costs:
+        total = _MONEY.add(total, _amount(cost))
+    return total
+
+
+def _shown_cost(total):
+    """A total as a float; one that no longer fits a float counts as the largest float."""
+    return min(float(total), sys.float_info.max)
 
 
 def _node_cost_usd(raw_output):
@@ -457,7 +473,7 @@ class Engine:
         db.commit()
 
     def _recorded_cost(self, db, run_id):
-        """Total cost charged to this run, one amount per node attempt.
+        """Total cost charged to this run, one amount per node attempt, as a Decimal.
 
         Amounts come from the event log, so they survive edit and retry. A later event for the same
         attempt replaces an earlier one. Databases written before attempt costs were logged keep
@@ -571,6 +587,7 @@ class Engine:
         estimates = {name: _positive_number(value, "operation cost estimates") for name, value in estimates.items()}
         if max_cost_usd is not None:
             max_cost_usd = _positive_number(max_cost_usd, "max_cost_usd")
+            cost_limit = _amount(max_cost_usd)
         if timeout_seconds is not None:
             timeout_seconds = _positive_number(timeout_seconds, "timeout_seconds")
         effective_cancel = cancel_event if cancel_event is not None else threading.Event()
@@ -715,10 +732,10 @@ class Engine:
                 nonlocal budget_logged
                 if timed_out():
                     return "halt"
-                if max_cost_usd is not None and cumulative_cost >= max_cost_usd:
+                if max_cost_usd is not None and cumulative_cost >= cost_limit:
                     if not budget_logged:
                         self._event(db, run_id, None, "BUDGET_REACHED",
-                                    cost_usd=round(cumulative_cost, 6), max_cost_usd=max_cost_usd)
+                                    cost_usd=round(_shown_cost(cumulative_cost), 6), max_cost_usd=max_cost_usd)
                         db.commit()
                         budget_logged = True
                     return "blocked"
@@ -778,7 +795,7 @@ class Engine:
                     for future in finished:
                         # Record and commit first: an interrupt in between must still find the future.
                         node_id, attempt, spec, group = futures[future]
-                        cumulative_cost = _total_cost((cumulative_cost, self._record_future_outcome(
+                        cumulative_cost = _MONEY.add(cumulative_cost, _amount(self._record_future_outcome(
                             db, run_id, future, node_id, attempt, spec, effective_cancel.is_set(),
                             estimates.get(_operation(spec)), nodes[node_id])))
                         db.commit()
