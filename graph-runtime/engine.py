@@ -4,9 +4,11 @@ from collections.abc import Mapping
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from decimal import Context, Decimal
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 import bisect
+import difflib
 import hashlib
 import hmac
 import inspect
@@ -58,12 +60,27 @@ def _raised_cost(exc):
         return None
 
 
+# Amounts are added as the decimals people write, in a context of its own: as floats, three charges of 0.7
+# come to less than 2.1, so a budget of 2.1 would let a fourth paid call through.
+_MONEY = Context(prec=60, traps=[])
+
+
+def _amount(cost):
+    """A finite nonnegative float as the decimal it is written as: 0.7, not 0.69999999999999995559."""
+    return Decimal(repr(float(cost)))
+
+
 def _total_cost(costs):
-    """Their sum; amounts that no longer fit a float together count as the largest float."""
-    try:
-        return math.fsum(costs)
-    except OverflowError:
-        return sys.float_info.max
+    """Their exact decimal sum."""
+    total = Decimal(0)
+    for cost in costs:
+        total = _MONEY.add(total, _amount(cost))
+    return total
+
+
+def _shown_cost(total):
+    """A total as a float; one that no longer fits a float counts as the largest float."""
+    return min(float(total), sys.float_info.max)
 
 
 def _node_cost_usd(raw_output):
@@ -153,6 +170,34 @@ def _approval_token():
     return "bjm_" + secrets.token_urlsafe(24)
 
 
+NODE_KEYS = ("id", "kind", "deps", "inputs", "retry_safe", "retry_on_interrupt")
+# Names other tools use for deps, without separators or capitals.
+DEPS_ALIASES = {"after", "blockedby", "depend", "dependency", "dependencies", "dependon", "depends", "dependson",
+                "needs", "prerequisites", "require", "requires", "waitfor", "waitsfor"}
+
+
+def _misspelled_node_key(entry):
+    """Find a key that looks like a mistyped or borrowed name for one the engine reads.
+
+    Dropping such a key silently would drop a dependency or an approval gate. Any other key
+    (a title, a note) is still ignored.
+    """
+    known = {"".join(filter(str.isalnum, key)): key for key in NODE_KEYS if key != "id"}
+    for key, value in entry.items():
+        if not isinstance(key, str) or key in NODE_KEYS:
+            continue
+        name = "".join(filter(str.isalnum, key)).lower()
+        meant = "deps" if name in DEPS_ALIASES else known.get(
+            next(iter(difflib.get_close_matches(name, known, n=1, cutoff=0.8)), None))
+        if name == "type" or meant == "kind":
+            # Only a lost approval matters: every other node is a task anyway.
+            lost = isinstance(value, str) and value.strip().lower() == "approval" and "kind" not in entry
+            meant = "kind" if lost else None
+        if meant is not None:
+            return key, meant
+    return None
+
+
 def _validated_graph(graph):
     if not isinstance(graph, dict) or not isinstance(graph.get("version"), str) or not graph["version"].strip():
         raise ValueError("graph.version must be a nonempty string")
@@ -165,6 +210,9 @@ def _validated_graph(graph):
         node_id = entry.get("id")
         if not isinstance(node_id, str) or not node_id.strip() or node_id in nodes:
             raise ValueError("node IDs must be nonempty and unique")
+        misspelled = _misspelled_node_key(entry)
+        if misspelled is not None:
+            raise ValueError(f"unknown key {misspelled[0]!r} on node {node_id}; did you mean {misspelled[1]!r}?")
         kind = entry.get("kind", "task")
         deps, inputs = entry.get("deps", []), entry.get("inputs", {})
         retry_safe = entry.get("retry_safe", False)
@@ -425,7 +473,7 @@ class Engine:
         db.commit()
 
     def _recorded_cost(self, db, run_id):
-        """Total cost charged to this run, one amount per node attempt.
+        """Total cost charged to this run, one amount per node attempt, as a Decimal.
 
         Amounts come from the event log, so they survive edit and retry. A later event for the same
         attempt replaces an earlier one. Databases written before attempt costs were logged keep
@@ -539,6 +587,7 @@ class Engine:
         estimates = {name: _positive_number(value, "operation cost estimates") for name, value in estimates.items()}
         if max_cost_usd is not None:
             max_cost_usd = _positive_number(max_cost_usd, "max_cost_usd")
+            cost_limit = _amount(max_cost_usd)
         if timeout_seconds is not None:
             timeout_seconds = _positive_number(timeout_seconds, "timeout_seconds")
         effective_cancel = cancel_event if cancel_event is not None else threading.Event()
@@ -683,10 +732,10 @@ class Engine:
                 nonlocal budget_logged
                 if timed_out():
                     return "halt"
-                if max_cost_usd is not None and cumulative_cost >= max_cost_usd:
+                if max_cost_usd is not None and cumulative_cost >= cost_limit:
                     if not budget_logged:
                         self._event(db, run_id, None, "BUDGET_REACHED",
-                                    cost_usd=round(cumulative_cost, 6), max_cost_usd=max_cost_usd)
+                                    cost_usd=round(_shown_cost(cumulative_cost), 6), max_cost_usd=max_cost_usd)
                         db.commit()
                         budget_logged = True
                     return "blocked"
@@ -746,7 +795,7 @@ class Engine:
                     for future in finished:
                         # Record and commit first: an interrupt in between must still find the future.
                         node_id, attempt, spec, group = futures[future]
-                        cumulative_cost = _total_cost((cumulative_cost, self._record_future_outcome(
+                        cumulative_cost = _MONEY.add(cumulative_cost, _amount(self._record_future_outcome(
                             db, run_id, future, node_id, attempt, spec, effective_cancel.is_set(),
                             estimates.get(_operation(spec)), nodes[node_id])))
                         db.commit()
