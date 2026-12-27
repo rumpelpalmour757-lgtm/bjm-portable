@@ -190,7 +190,7 @@ harness 每次调用装配一个上下文；上下文里包着提示词。往上
 
 ### 4.3 显式退出条件
 
-需要再次修订且已用完 N 次 → 停止返修 → 交接当前成果、具体缺口和已尝试步骤。
+需要再次修订且已用完 N 次 → 停止返修 → 交接最好的一版（§6.2）、具体缺口和已尝试步骤。
 
 两个作用：防止在无法自动修复的问题上无限空转；保留失败轨迹，人类接手不用从零诊断。
 
@@ -283,7 +283,7 @@ Judge 将反馈标为 **必要问题、可选偏好、待用户决定**。明确
 
 **返修要有新依据。** 每一轮返修都要由具体依据引起：测试结果、原文出处、用户意见，或审查指出的具体位置。只觉得“再改一版会更好”的，不开始下一轮。
 
-**交最好的一版，不一定是最后一版。** 每轮返修前保留上一版。这一轮带进了新的必要问题、又修不回来的，退回上一版并记下原因，次数照计。停下或交付时，在留下的各版里交必要问题最少的那一版，写明交的是哪一版；检查结果只对各自那一版有效（附录 D 第 2、3、5 条）。
+**交最好的一版，不一定是最后一版。** 每轮返修前保留上一版。这一轮带进了新的必要问题、又修不回来的，退回上一版并记下原因，次数照计。停下或交付时，从留下的各版里挑最好的一版：先排除碰了锁定项、超出授权或不合用户最新决定的，再比剩下的必要问题哪一版更轻，轻重差不多时才比数量。写明交的是哪一版；检查结果只对各自那一版有效（附录 D 第 2、3、5 条）。
 
 ### 6.3 轻量执行
 
@@ -663,6 +663,9 @@ EACH PASS:
 4. CALL - if every score is 8 or above, write SELF_CHECK_DONE and stop self-revision.
    If not, write NEXT PASS and fix the weakest gap first.
 
+KEEP: the first draft and the best pass so far. Deliver the best one, which may not
+be the last; if no later pass is clearly better than the first draft, deliver that.
+
 LIMIT: one initial draft plus configured MAX_REVISIONS; stop earlier if budget is exhausted.
 
 RULES:
@@ -677,7 +680,7 @@ RULES:
 
 **使用条件**（满足全部才可用）：单会话、低风险、结果可返工、没有外部检查可用。
 
-**两条限制**：
+**三条限制**：
 
 - 同上下文的 DRAFT 与 SCORE 记录为自查。分数只用于排序修改方向，不能给必要项提供通过证据。
 - 文风、观感这类主观任务慎用：没有新信息进来时，模型自己反复改，结果可能越改越差（附录 D 第 3 条）。先留住初稿，改完和初稿比，不比初稿好就交初稿。
@@ -838,8 +841,8 @@ We are resuming from a previous session. Here is the context:
 
 [paste your checkpoint here]
 
-Re-read the rules and limits from their original source first; the checkpoint
-only says where they are. Confirm your understanding of where we are, identify the next step,
+Re-read the rules and limits from their original source first. If one cannot be
+reached, say so and keep to the word-for-word copy in the checkpoint. Confirm your understanding of where we are, identify the next step,
 verify the recorded dependency versions and budget, and continue from the first
 unfinished or affected step.
 ```
@@ -1310,10 +1313,13 @@ acceptance_ref: null          # 用户明确决定及对应成果版本
      需要用户决定的取舍。用同一上下文审查时标自查。
 3. 需要返修时只处理有依据、在范围内的必要问题，实际修订才计次。
    同时复核原问题和新引入的退步。改了成果或关键依据，重查受影响项。
+   每次修订前留住上一版；改坏了又修不回来的，退回上一版。
 4. 必要输入齐全、适用的必查项均有当前通过证据时，交付本轮成果。
    采纳由用户明确决定，外部动作另查授权。缺条件记 BLOCKED；
-   需要继续执行却触到预算、权限边界或修订上限时停下，交当前可用成果及缺口。
+   需要继续执行却触到预算、权限边界或修订上限时停下，交最好的一版及缺口。
 5. 日常任务只做相关检查。用户只要成品时，把过程留在工作记录。
+6. 压缩对话或换新会话时，规则、限制和授权照抄原话带走，不写进摘要里概括；
+   之后先回原文重读再动手，读不到原文的，按抄下来的那份办，并说明。
 ```
 
 ---
