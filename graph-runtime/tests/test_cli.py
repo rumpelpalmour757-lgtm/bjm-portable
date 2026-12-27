@@ -58,6 +58,44 @@ class WorkflowCLITest(unittest.TestCase):
         graph.write_text(json.dumps({"version": "test-graph", "nodes": nodes}), encoding="utf-8")
         return str(graph)
 
+    def test_init_reads_a_graph_with_a_byte_order_mark(self):
+        graph = Path(self.write_graph([{"id": "draft", "inputs": {"text": "稿件"}}]))
+        graph.write_bytes(b"\xef\xbb\xbf" + graph.read_bytes())
+        self.assertEqual(list(self.cli("init", str(graph))["nodes"]), ["draft"])
+
+    def test_init_refuses_a_timeout_too_large_for_a_float(self):
+        for operation in ("claude-review", "codex-review"):
+            with self.subTest(operation=operation):
+                graph = self.write_graph([
+                    {"id": "draft", "inputs": {"text": "稿件"}},
+                    {"id": "review", "deps": ["draft"], "inputs": {
+                        "operation": operation, "model": "sonnet", "focus": "clarity", "timeout_seconds": 10 ** 400}},
+                ])
+                error = self.cli("init", graph, expected=2)
+                self.assertIn("timeout_seconds must be > 0 and <= 3600 seconds", error)
+                self.assertNotIn("Traceback", error)
+
+    def test_init_refuses_a_key_that_looks_like_deps_or_kind(self):
+        """Dropped silently, such a key let a task run without waiting for its approval."""
+        for key, value, meant in (("depends_on", ["draft"], "deps"), ("dep", ["draft"], "deps"),
+                                  ("Deps", ["draft"], "deps"), ("needs", ["draft"], "deps"),
+                                  ("dependsOn", ["draft"], "deps"), ("blocked_by", ["draft"], "deps"),
+                                  ("Type", "Approval", "kind"),
+                                  ("type", "approval", "kind"), ("knd", "approval", "kind"),
+                                  ("input", {"text": "x"}, "inputs"), ("retry-safe", True, "retry_safe"),
+                                  ("retry_on_interupt", False, "retry_on_interrupt")):
+            with self.subTest(key=key):
+                graph = self.write_graph([{"id": "draft"}, {"id": "publish", key: value}])
+                error = self.cli("init", graph, expected=2)
+                self.assertIn(f"unknown key {key!r} on node publish; did you mean {meant!r}?", error)
+                self.assertNotIn("Traceback", error)
+
+    def test_init_still_ignores_notes_on_a_node(self):
+        graph = self.write_graph([{"id": "draft", "title": "第一章", "note": "待核", "type": "chapter", "owner": ["a"],
+                                   "tags": {}, "uid": "u-1", "ids": [1], "kid": "x"},
+                                  {"id": "gate", "kind": "approval", "type": "approval", "deps": ["draft"]}])
+        self.assertEqual(list(self.cli("init", graph)["nodes"]), ["draft", "gate"])
+
     def test_only_init_prepares_an_empty_database(self):
         db_path = self.workspace / "workflow.db"
         db_path.touch()

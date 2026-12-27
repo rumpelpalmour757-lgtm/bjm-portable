@@ -26,6 +26,7 @@ MAX_TIMEOUT_SECONDS = 3600.0
 CODEX_REASONING_LEVELS = ("low", "medium", "high", "xhigh")
 CODEX_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$")
 WINDOWS_BATCH_SUFFIXES = (".bat", ".cmd")
+QUIET_SECONDS = 5.0
 
 SCHEMA = {
     "type": "object",
@@ -105,7 +106,10 @@ def validate_timeout(value, *, default=DEFAULT_TIMEOUT_SECONDS, label="timeout_s
         return float(default)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{label} must be a positive number")
-    numeric = float(value)
+    try:
+        numeric = float(value)
+    except OverflowError:  # an integer too large for a float
+        numeric = math.inf
     if not math.isfinite(numeric) or numeric <= 0 or numeric > MAX_TIMEOUT_SECONDS:
         raise ValueError(f"{label} must be > 0 and <= {int(MAX_TIMEOUT_SECONDS)} seconds")
     return numeric
@@ -197,10 +201,33 @@ def normalize_executable(executable, *, label="reviewer", launch_error_cls=Revie
     return cmd
 
 
+def _leader_exited(proc):
+    """Tell whether the started process itself has ended, leaving it unreaped where the platform allows.
+
+    While it is unreaped its process-group ID cannot be reused, so killing the group stays safe. macOS before
+    Python 3.13 has no waitid; there the ID could in theory be reused in the seconds before the group is killed.
+    """
+    if proc.returncode is not None:
+        return True
+    if hasattr(os, "waitid"):
+        try:
+            return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+        except ChildProcessError:
+            return True
+    return proc.poll() is not None  # macOS before Python 3.13
+
+
+def _kill_group(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):  # macOS reports EPERM for a group that holds only zombies
+        pass
+
+
 def terminate_process_tree(proc):
     """Forcefully terminate a subprocess and any descendants across Windows and POSIX."""
-    if proc.poll() is not None:
-        return
+    if os.name == "nt" and proc.poll() is not None:
+        return  # on POSIX the group may outlive the process that led it
     try:
         if os.name == "nt":
             subprocess.run(
@@ -212,10 +239,7 @@ def terminate_process_tree(proc):
             if proc.poll() is None:
                 proc.kill()
         else:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            _kill_group(proc)
             if proc.poll() is None:
                 proc.kill()
     except OSError:
@@ -262,20 +286,44 @@ def run_subprocess_cancellable(
 
     done = threading.Event()
     result = {}
+    stdout_parts, stderr_parts = [], []
+    last_output = [time.monotonic()]
 
-    def _communicate():
+    def _read(stream, parts):
         try:
-            stdout_b, stderr_b = proc.communicate(input=payload)
-            result["stdout_b"] = stdout_b
-            result["stderr_b"] = stderr_b
-            result["returncode"] = proc.returncode
+            while data := os.read(stream.fileno(), 65536):
+                parts.append(data)
+                last_output[0] = time.monotonic()
         except BaseException as exc:  # pragma: no cover - propagated via result
             result["exc"] = exc
         finally:
-            done.set()
+            stream.close()
 
-    waiter = threading.Thread(target=_communicate, daemon=True)
-    waiter.start()
+    def _write():
+        try:
+            proc.stdin.write(payload)
+        except OSError:
+            pass  # the process ended without reading everything, as subprocess.communicate allows
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+
+    readers = [threading.Thread(target=_read, args=pair, daemon=True)
+               for pair in ((proc.stdout, stdout_parts), (proc.stderr, stderr_parts))]
+    for thread in readers:
+        thread.start()
+    if payload is not None:
+        threading.Thread(target=_write, daemon=True).start()
+
+    def _wait_for_all():
+        for thread in readers:
+            thread.join()
+        proc.wait()
+        done.set()
+
+    threading.Thread(target=_wait_for_all, daemon=True).start()
 
     deadline = time.monotonic() + float(timeout)
     try:
@@ -284,7 +332,16 @@ def run_subprocess_cancellable(
                 terminate_process_tree(proc)
                 done.wait(5)
                 raise ReviewCancelled("review cancelled")
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            # The CLI has ended and its report is in, but a process it left behind still holds the output open.
+            # Once nothing more has come for a while, take the report instead of losing it (paid for) to the
+            # timeout. With no output yet, the process left behind may be the one doing the work, so keep waiting.
+            if stdout_parts and _leader_exited(proc) and now >= min(last_output[0] + QUIET_SECONDS, deadline):
+                if os.name != "nt":
+                    _kill_group(proc)
+                    done.wait(5)
+                break
+            if now >= deadline:
                 terminate_process_tree(proc)
                 done.wait(5)
                 raise TimeoutError(f"reviewer timed out after {timeout}s")
@@ -298,8 +355,8 @@ def run_subprocess_cancellable(
     if "exc" in result:
         raise result["exc"]
 
-    stderr_text = (result.get("stderr_b") or b"").decode("utf-8", errors="replace")
-    return result.get("stdout_b") or b"", stderr_text, result.get("returncode")
+    stderr_text = b"".join(stderr_parts).decode("utf-8", errors="replace")
+    return b"".join(stdout_parts), stderr_text, proc.poll()
 
 
 _CLAUDE_NAME_RE = re.compile(r"(?<![a-z])(?:claude|haiku|sonnet|opus|fable)(?![a-z])")
