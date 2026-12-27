@@ -103,7 +103,7 @@ class Workspace:
 
 def recorded_cost(engine, run_id):
     with engine._connect() as db:
-        return engine._recorded_cost(db, run_id)
+        return bjm_engine._shown_cost(engine._recorded_cost(db, run_id))
 
 
 def check_state_invariants(test, engine, run_id):
