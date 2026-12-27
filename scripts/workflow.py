@@ -66,6 +66,9 @@ SOFTWARE_MODULES = {
 }
 CHECK_KINDS = ("test", "mechanical", "review")
 RESULTS = ("PASS", "FAIL", "NOT_APPLICABLE")
+# Other spellings of stop_reason and blocked_reason, compared by letters only and without case. Read as an
+# unrelated key, one of them would let a stopped task come out READY.
+STOP_KEY = re.compile(r"(?:(stop|stopped|stopping)|(?:block|blocked|blocker|blocking))reasons?")
 
 
 def route(intent, domain, complex=False):
@@ -137,6 +140,23 @@ def _check_outcome(check, receipt, versions):
     return result
 
 
+def _reason(state, field):
+    """Return a stop or block reason, or None when it is absent, null or blank text; refuse anything else."""
+    value = state.get(field)
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{field} must be text or null")
+    return value if _text(value) else None
+
+
+def _refuse_misspelled_reasons(state):
+    for key, value in state.items():
+        if not isinstance(key, str) or key in ("stop_reason", "blocked_reason") or value is None:
+            continue
+        found = STOP_KEY.fullmatch(re.sub(r"[\W_]", "", key).casefold())
+        if found:
+            raise ValueError(f"unknown key {key!r}; did you mean {'stop_reason' if found[1] else 'blocked_reason'}?")
+
+
 def _approved(action, versions, required_refs):
     approval = _mapping(action.get("approval", {}), "external_action.approval")
     ref = action.get("artifact_ref")
@@ -152,6 +172,8 @@ def _approved(action, versions, required_refs):
 def evaluate(state):
     """Evaluate recorded facts. The caller is responsible for authentic receipts."""
     state = _mapping(state, "state")
+    _refuse_misspelled_reasons(state)
+    stop_reason, blocked_reason = _reason(state, "stop_reason"), _reason(state, "blocked_reason")
     versions = _mapping(state.get("versions"), "versions")
     evidence = _mapping(state.get("evidence", {}), "evidence")
     if any(not _text(ref) or not _text(version) for ref, version in versions.items()):
@@ -198,12 +220,11 @@ def evaluate(state):
     missing = required_refs.difference(versions)
     recheck = [key for key in required if outcomes[key] in {"STALE", "UNTESTED"}]
     failures = [key for key in required if outcomes[key] == "FAIL"]
-    stop_reason, blocked_reason = state.get("stop_reason"), state.get("blocked_reason")
     external_action = state.get("external_action")
 
-    if _text(stop_reason):
+    if stop_reason:
         status, reason = "STOPPED", stop_reason
-    elif _text(blocked_reason):
+    elif blocked_reason:
         status, reason = "BLOCKED", blocked_reason
     elif missing:
         status, reason = "BLOCKED", "missing versions: " + ", ".join(sorted(missing))
@@ -238,6 +259,15 @@ def fingerprint(paths):
     return result
 
 
+def _unique_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key!r}")
+        result[key] = value
+    return result
+
+
 def _utf8_stdio():
     import sys
 
@@ -267,7 +297,7 @@ def main():
         if args.command == "route":
             result = route(args.intent, args.domain, args.complex)
         elif args.command == "evaluate":
-            result = evaluate(json.loads(args.state.read_text(encoding="utf-8")))
+            result = evaluate(json.loads(args.state.read_text(encoding="utf-8"), object_pairs_hook=_unique_keys))
         else:
             result = fingerprint(args.files)
     except (OSError, TypeError, ValueError) as error:
