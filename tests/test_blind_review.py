@@ -108,6 +108,35 @@ class BlindReviewTests(unittest.TestCase):
                 expected_file = getattr(self, expected_role)
                 self.assertEqual(json.loads(packet)["outputs"]["A"], expected_file.read_bytes().decode())
 
+    def test_swapped_packet_is_the_same_material_in_the_other_order(self):
+        swapped_path = self.packet.with_name("reviewer-packet-swapped.json")
+        result = self.run_cli("--packet-out", str(self.packet), "--swapped-packet-out", str(swapped_path))
+        self.assertEqual((result.returncode, result.stdout), (0, b""), result.stderr)
+        first, second = json.loads(self.packet.read_bytes()), json.loads(swapped_path.read_bytes())
+        self.assertEqual(second, {"brief": first["brief"],
+                                  "outputs": {"A": first["outputs"]["B"], "B": first["outputs"]["A"]}})
+        key = json.loads(self.key.read_bytes())
+        self.assertEqual(set(key), {"packet_sha256", "roles", "swapped"})
+        self.assertEqual(key["swapped"], {
+            "packet_sha256": hashlib.sha256(swapped_path.read_bytes()).hexdigest(),
+            "roles": {"A": key["roles"]["B"], "B": key["roles"]["A"]},
+        })
+
+    def test_a_refused_swap_leaves_nothing_behind(self):
+        swapped = self.packet.with_name("swapped.json")
+        self.assertEqual(self.run_cli("--swapped-packet-out", str(swapped)).returncode, 2)
+        swapped.write_bytes(b"kept")
+        self.assertEqual(self.run_cli("--packet-out", str(self.packet),
+                                      "--swapped-packet-out", str(swapped)).returncode, 1)
+        self.assertEqual(swapped.read_bytes(), b"kept")
+        swapped.unlink()
+        self.candidate.write_bytes(self.baseline.read_bytes())
+        result = self.run_cli("--packet-out", str(self.packet), "--swapped-packet-out", str(swapped))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"identical", result.stderr)
+        for path in (self.key, self.packet, swapped):
+            self.assertFalse(path.exists(), path)
+
     def test_rejects_version_paths_in_outputs_without_rewriting_them(self):
         output = b"Step 1: read runs\\S1-holdout\\schedule.json.\n"
         self.candidate.write_bytes(output)

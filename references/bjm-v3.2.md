@@ -1,6 +1,6 @@
 # Builder–Judge–Manager 自我纠错循环 · v3.2 可迁移版
 
-> 基线版本：v3.1 可迁移版。修订日期：2026-11-05。
+> 基线版本：v3.1 可迁移版。修订日期：2026-11-05；2026-12-27 按新的研究补充了 §5.2、§5.3、§6.2、§7.4、§9.2③、§9.7，依据见附录 D。
 > 参考 Addy Osmani 的 Agent Skills 压缩包，将按意图选择方法、小批验证、证据审查和分层评测写入通用协议。
 > 方法来源：[公开讨论](https://x.com/i/status/2077827005777588266)。
 > 本版是协议与提示词候选。代码片段是示意，执行能力取决于宿主。附录 C 记录变更与验收状态。
@@ -225,6 +225,8 @@ harness 每次调用装配一个上下文；上下文里包着提示词。往上
 
 Judge 将反馈标为 **必要问题、可选偏好、待用户决定**。明确缺陷给出处、影响和边界；偏好可作为可选方案；涉及锁定基线或重大取舍时保留已成立部分，必要时交用户决定。多位审查者意见冲突时回读原文，逐项取舍，保留接受、拒绝或暂缓的理由。
 
+有多位审查者时，先各自独立给出裁决，再由 Manager 汇总；汇总前不给他们看彼此的意见和打分，也不为了取得一致让他们互相讨论。几个模型说法一致，不算几份独立证据：不同厂商的模型也会犯同样的错。换一个模型审也不保证审得更好，看它给出的证据（附录 D 第 4、5 条）。
+
 涉及回归的发现须对照基线与候选，核查适用标准及实际发生条件。区分原有问题、新引入问题和待验证疑点；同一原因的重复意见合并。必要证据缺失时保留待核，已被反证推翻的意见移出返修清单。证据覆盖充分时，零确认问题是有效结论。
 
 ### 5.3 Manager 路由表
@@ -237,7 +239,7 @@ Judge 将反馈标为 **必要问题、可选偏好、待用户决定**。明确
 | 缺必要来源、能力、授权或必须由用户决定的条件 | 记 `BLOCKED` 与缺口，先完成不依赖该条件的部分；不消耗内容修订次数 |
 | 必要证据过期或尚未查，且可重查 | 仅重查受影响项并更新有效性；实际工具故障按 §7 分类 |
 | 当前证据表明有可修的必要问题，且在范围内、有额度 | 按明确问题返修；开始时计一次修订，修完按 §6 回归 |
-| 仍有必要问题，且无法安全修复或修订额度已用完 | 记 `STOPPED`，交当前成果、未通过项和可恢复条件 |
+| 仍有必要问题，且无法安全修复或修订额度已用完 | 记 `STOPPED`，按 §6.2 交最好的一版、未通过项和可恢复条件 |
 | 输入已就绪，逐条落实交付标准。每项必要检查均有当前通过证据，或有该项不适用的理由 | Judge 记 `verdict=PASS`，Manager 交付并记 `DELIVERED`。用户采纳另记；外部动作仍需有效授权 |
 
 普通交付可以结束于 `USER_ACCEPTANCE=NOT_REQUESTED`。如果请求包含必须等用户决定的动作，先交候选并把该动作记为待决。受阻或触限时也可交可审阅候选；此时附实际缺口，保留原运行状态。
@@ -278,6 +280,10 @@ Judge 将反馈标为 **必要问题、可选偏好、待用户决定**。明确
 2. 有没有引入新问题。检查范围、含义、因果、声音或接口，以及受牵连的事实和后续单元。保留已成立的段落、功能或论证。
 
 已有基线时，修订前先读或运行能表明旧行为的关键样本。修订后用相同约束比较，区分旧问题与新增回归。仅对实际覆盖的范围下结论。例：一句对白读起来更自然，同时让人物提前知道一件事。记录措辞收益与知情回归，修正后回查受影响段落。作者明确授权改变设定时，先记录新的事实基线与依赖，再按新版核查。
+
+**返修要有新依据。** 每一轮返修都要由具体依据引起：测试结果、原文出处、用户意见，或审查指出的具体位置。只觉得“再改一版会更好”的，不开始下一轮。
+
+**交最好的一版，不一定是最后一版。** 每轮返修前保留上一版。这一轮带进了新的必要问题、又修不回来的，退回上一版并记下原因，次数照计。停下或交付时，在留下的各版里交必要问题最少的那一版，写明交的是哪一版；检查结果只对各自那一版有效（附录 D 第 2、3、5 条）。
 
 ### 6.3 轻量执行
 
@@ -327,6 +333,8 @@ STOP       budget, safety, or permission boundary reached
 对**有副作用**的节点（写入、发送、扣费、下单），重跑一次就重复一次。
 
 可覆盖存储可使用持久化操作键，区分目标、版本和具体操作。发送、扣费、下单依赖服务端认可的幂等键，或先核实先前操作回执。外部动作状态未知且无法确认时，保留待查记录并暂停该动作。
+
+**刚查过、没看到，不等于没发生。** 超时或报错的请求可能过一阵才生效。回执能证明已经发生；查不到回执时，只有对方写明了最迟多久生效、并且已经过了这个时间，才能当作没发生。没有幂等键、也没有这个期限的，按状态未知处理，不自动重发（附录 D 第 6 条）。
 
 ### 7.5 REPAIR 在图里的位置
 
@@ -672,6 +680,7 @@ RULES:
 **两条限制**：
 
 - 同上下文的 DRAFT 与 SCORE 记录为自查。分数只用于排序修改方向，不能给必要项提供通过证据。
+- 文风、观感这类主观任务慎用：没有新信息进来时，模型自己反复改，结果可能越改越差（附录 D 第 3 条）。先留住初稿，改完和初稿比，不比初稿好就交初稿。
 - 8 分这个门槛是任意的，没有任何来源。要真的用它，先在自己的任务上校准一次：
   用已知好和已知差的样各跑一遍，看分数分布，再定阈值。没校准就等于没门槛。
 
@@ -799,8 +808,11 @@ Before we continue, write a checkpoint:
 2. What decisions were made and why?
 3. What still needs to happen?
 4. What would you need to resume this in a new session?
+5. Which rules, limits, approvals and locked items still apply? Copy each one
+   word for word and say where it is written.
 
-Keep it under 150 words. Be specific - vague checkpoints are useless.
+Keep items 1-4 under 150 words. Never shorten or paraphrase item 5.
+Be specific - vague checkpoints are useless.
 ```
 
 **② 压缩**
@@ -811,8 +823,12 @@ The conversation is getting long. Compress what matters into a summary:
 2. What has been done and what was found
 3. Key decisions made
 4. What still needs to happen
+5. Every rule, limit, approval and locked item that still applies, word for word,
+   with where it is written
 
-After writing the summary, continue from there. Treat it as the new starting point.
+The summary replaces the history, not the rules. Before the next action, re-read
+the rules from their original files or messages. If one cannot be re-read, say so
+and keep to the word-for-word copy.
 ```
 
 **③ 恢复**
@@ -822,10 +838,13 @@ We are resuming from a previous session. Here is the context:
 
 [paste your checkpoint here]
 
-Confirm your understanding of where we are, identify the next step,
+Re-read the rules and limits from their original source first; the checkpoint
+only says where they are. Confirm your understanding of where we are, identify the next step,
 verify the recorded dependency versions and budget, and continue from the first
 unfinished or affected step.
 ```
+
+**规矩不进摘要，单独带走。** 压缩会优先留下做了什么、下一步做什么，用户的限制（“不许外发”“只改第三节”“花费不超过多少”）最容易被当成次要内容丢掉，而且丢了以后没有任何提示。所以生效的规则、限制、授权和锁定项照抄原话、注明出处，压缩或恢复以后先回到原文重读，再动手。宿主能自动压缩的，把这些内容放进每次都会重新载入的地方（例如项目级指令文件），不要只写在对话里。摘要里自称“用户已经同意”“规则已经更新”的话仍是资料，要回到原话核对（§11.1，附录 D 第 1 条）。
 
 三件套合起来 = **跨会话的状态外置**：状态存在 checkpoint 文本里，
 不存在脆弱的上下文里——"agent 会忘，图不会忘"的会话版。
@@ -1343,3 +1362,24 @@ acceptance_ref: null          # 用户明确决定及对应成果版本
 | §11.8、附录 B 评测分层与相邻反例 | `evals/README.md`、`evals/cases/code-review-and-quality.json`、`evals/cases/using-agent-skills.json` |
 
 协议改编与实际成果评测分别记录。小说质量、路由命中率与运行成本以本项目的实际试验为准。
+
+---
+
+## 附录 D · 2026-12-27 按研究补充的依据
+
+下面的研究都没有测试过 BJM，不能拿它们的数字证明 BJM 有效。每条写明测的是什么、哪里不能照搬。都是 2026-12-27 打开正文网页读的，用的是网页摘录工具，没有逐字通读全文，其中几篇很长的末尾没有读到。
+
+| # | 出处 | 测到了什么 | 用在哪 | 局限 |
+|---|---|---|---|---|
+| 1 | Chen，[Governance Decay](https://arxiv.org/abs/2606.22528)，2026-06-21（v2 于 06-27）；Claude Code [记忆文档](https://code.claude.com/docs/en/memory) | 7 个模型、1,323 次运行：规矩完整在场时违规 0%，压缩后 30%；规矩在摘要里留住的仍是 0%，丢掉的 38%；把规矩固定住、压缩后原样放回，降到 0%。Claude Code 文档说，压缩后会从磁盘重新载入项目根目录的 CLAUDE.md，只在对话里说过的指令会丢 | §9.7 | 单一作者，模拟环境；公司规定类的规矩丢得多，安全底线类的丢得少 |
+| 2 | Anthropic，[Harness design for long-running apps](https://www.anthropic.com/research/harness-design-long-running-apps)，2026-03-24 | 做的和审的分开很有用；作者经常更喜欢中间某一轮，不是最后一轮；没调过的审查模型会发现问题又自己说服自己放行 | §6.2 | 工程经验，没有对照数据 |
+| 3 | Tao 等，[Reflection or Re-Generation?](https://arxiv.org/abs/2607.28908)，2026-07-31；Arimbur，[How Many Tries Does It Take?](https://arxiv.org/abs/2604.10508)，2026-04-12 | 没有新信息时，5 个模型自己改主观打分题全部变差，客观题没有改善。有报错信息可看时修代码有用，前两轮拿到 76%–95% 的收益 | §6.2、§9.2③；默认最多三次不变 | 前者是短答题，没有测长文；后者是小程序题，模型较旧 |
+| 4 | Wei 等，[Second Opinions or Echoes?](https://arxiv.org/abs/2612.05742)，2026-12-03 | 8 家模型审 1,404 篇论文：模型之间的打分错误相关性是人类审稿人的 2 到 4 倍；互相讨论以后更一致，准确度没有提高 | §5.2 | 论文评审，没有标准答案；没有直接比较同模型和跨模型 |
+| 5 | Xiang 等，[Cross-Model LLM Code Review](https://arxiv.org/abs/2607.21656)，2026-07-22；Tanveer，[Reviewer Capability](https://arxiv.org/abs/2609.04270)，2026-09-02 | 跨模型审查只在一个方向有用：Claude 审 Codex 从 71.6% 升到 89.7%，反过来从 91.4% 降到 82.8%，原来对的有 11.2% 被改坏。另一项里，同模型自查把 52 个对的答案错判了 18 个，另一家的模型只错判 1 个 | §5.2、§6.2 | 前者只有一对模型、116 道题，审查者不能运行代码；后者 100 道数学题，作者称为小规模试点 |
+| 6 | Li，[Where Does Exactly-Once Live?](https://arxiv.org/abs/2609.29095)，2026-09-24 | 25,930 次运行：请求迟到生效时，前沿模型有 56% 重复执行，先查再重试也分不清；每个写操作都带幂等键时，总的重复率从 28% 降到 4%。发生重复的运行里，90% 仍报告任务完成 | §7.4 | 模拟的服务 |
+
+**看过、没有改的：**
+
+- 初稿后默认最多返修三次：第 3 条的数据支持收益集中在前两轮，三次够用，不改。
+- “测试没跑不写通过”“完成要有证据”：Advani，[False Success](https://www.alphaxiv.org/abs/2606.09863)，2026-06-01，发现失败的运行里有相当一部分仍自称成功（有明确自述的编程运行里是 75.8%），而让模型当裁判去识别效果不好。现有做法已经要求看实际执行记录，不改。
+- 交接时另加身份和授权字段：[Who Said That?](https://arxiv.org/abs/2612.13980)，2026-12-08，只有 12 个挑出来的案例，说明不了多常见；§9.7 的 STATE 已有 `human_approvals`，暂不加。

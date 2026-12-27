@@ -91,7 +91,7 @@ MUTATIONS = [
      [("scripts/check_review_votes.py", 'encoding="utf-8-sig"', 'encoding="utf-8"')],
      (SCRIPT_TESTS, "tests.test_properties.ReviewVoteProperties.test_a_valid_ballot_is_accepted_with_or_without_a_bom")),
     ("deeply nested ballots raised instead of invalid_json", "v1.8.1",
-     [("scripts/check_review_votes.py", "    except (ValueError, RecursionError):\n        return \"invalid_json\"",
+     [("scripts/check_review_votes.py", "    except (ValueError, RecursionError):\n        return \"invalid_json\", None",
        "    except ValueError:\n        return \"invalid_json\"")],
      (SCRIPT_TESTS, "tests.test_properties.ReviewVoteProperties.test_any_ballot_bytes_give_a_listed_answer_and_never_raise")),
     ("commands other than init created the schema", "v1.12.1",

@@ -1,4 +1,4 @@
-"""Check which blind-review ballots still need to be collected."""
+"""Check which blind-review ballots still need to be collected, and count a complete set by version."""
 
 import argparse
 import json
@@ -59,45 +59,96 @@ def load_roster(manifest_path):
     return roster
 
 
-def ballot_problem(name, path, digest):
+def load_keys(paths):
+    """Map each packet digest to the version behind A and B, from the keys blind_review.py wrote."""
+    versions = {}
+    for path in paths:
+        key = read_json(path)
+        for entry in (key, key.get("swapped")) if isinstance(key, dict) else (key,):
+            if entry is None:
+                continue
+            digest = entry.get("packet_sha256") if isinstance(entry, dict) else None
+            roles = entry.get("roles") if isinstance(entry, dict) else None
+            if (not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
+                    or roles not in ({"A": "baseline", "B": "candidate"}, {"A": "candidate", "B": "baseline"})):
+                raise ValueError(f"{path}: not a mapping file written by blind_review.py")
+            if versions.setdefault(digest, roles) != roles:
+                raise ValueError(f"{path}: contradicts another mapping file")
+    return versions
+
+
+def tally(ballots, versions):
+    """Count complete ballots by version, by label, and by which version stood first."""
+    result = {
+        "versions": {"baseline": 0, "candidate": 0, "tie": 0},
+        "labels": {"A": 0, "B": 0, "tie": 0},
+        "by_first": {role: {"baseline": 0, "candidate": 0, "tie": 0} for role in ("baseline", "candidate")},
+    }
+    for digest, choice in ballots:
+        roles = versions[digest]
+        version = roles.get(choice, "tie")
+        result["versions"][version] += 1
+        result["labels"][choice] += 1
+        result["by_first"][roles["A"]][version] += 1
+    return result
+
+
+def read_ballot(name, path, digest):
+    """Return the ballot's problem and its choice; one of the two is None."""
     try:
         ballot = read_json(path)
     except FileNotFoundError:
-        return "missing"
+        return "missing", None
     except OSError:
-        return "unreadable"
+        return "unreadable", None
     except (ValueError, RecursionError):
-        return "invalid_json"
+        return "invalid_json", None
     if not isinstance(ballot, dict) or ballot.get("choice") not in ("A", "B", "tie"):
-        return "invalid_ballot"
+        return "invalid_ballot", None
     if ballot.get("reviewer") != name:
-        return "reviewer_mismatch"
+        return "reviewer_mismatch", None
     if ballot.get("packet_sha256") != digest:
-        return "packet_mismatch"
-    return None
+        return "packet_mismatch", None
+    return None, ballot["choice"]
+
+
+def ballot_problem(name, path, digest):
+    return read_ballot(name, path, digest)[0]
 
 
 def main():
     _utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path, help="manager's frozen reviewer roster")
+    parser.add_argument("--key", type=Path, action="append", default=[],
+                        help="mapping file from blind_review.py; counts the votes by version once every ballot is in")
     args = parser.parse_args()
     try:
         roster = load_roster(args.manifest)
+        versions = load_keys(args.key)
+        unknown = [name for name, (_, digest) in roster.items() if args.key and digest not in versions]
+        if unknown:
+            raise ValueError(f"no mapping file covers the packet of: {', '.join(unknown)}")
     except RecursionError:
-        parser.exit(2, "review votes: manifest JSON is nested too deeply\n")
+        parser.exit(2, "review votes: input JSON is nested too deeply\n")
     except (OSError, ValueError) as exc:
         parser.exit(2, f"review votes: {exc}\n")
 
     accepted = []
     needs_ballot = {}
+    ballots = []
     for name, (path, digest) in roster.items():
-        problem = ballot_problem(name, path, digest)
+        problem, choice = read_ballot(name, path, digest)
         if problem is None:
             accepted.append(name)
+            ballots.append((digest, choice))
         else:
             needs_ballot[name] = problem
-    print(json.dumps({"accepted": accepted, "needs_ballot": needs_ballot}, ensure_ascii=True, indent=2))
+    report = {"accepted": accepted, "needs_ballot": needs_ballot}
+    if args.key:
+        # Nothing is unblinded while ballots are missing, so no later vote can lean on the count.
+        report["tally"] = None if needs_ballot else tally(ballots, versions)
+    print(json.dumps(report, ensure_ascii=True, indent=2))
     return int(bool(needs_ballot))
 
 

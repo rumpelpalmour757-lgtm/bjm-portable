@@ -93,16 +93,28 @@ def read_inputs(brief_path, baseline_path, candidate_path, identity_markers):
     return texts
 
 
+def packet_for(texts, mapping):
+    packet = encode_json({"brief": texts["brief"], "outputs": {
+        label: texts[role] for label, role in mapping.items()
+    }})
+    return packet, {"packet_sha256": hashlib.sha256(packet).hexdigest(), "roles": mapping}
+
+
 def build(texts):
     roles = ("baseline", "candidate")
     if secrets.randbelow(2):
         roles = roles[::-1]
-    mapping = dict(zip(("A", "B"), roles))
-    packet = encode_json({"brief": texts["brief"], "outputs": {
-        label: texts[role] for label, role in mapping.items()
-    }})
-    key = encode_json({"packet_sha256": hashlib.sha256(packet).hexdigest(), "roles": mapping})
-    return packet, key
+    packet, key = packet_for(texts, dict(zip(("A", "B"), roles)))
+    return packet, encode_json(key)
+
+
+def add_swapped(texts, key):
+    """The same material with A and B exchanged, and the key extended to cover both packets."""
+    if texts["baseline"] == texts["candidate"]:
+        raise ValueError("the two outputs are identical, so a swapped packet would show nothing")
+    key = json.loads(key)
+    packet, swapped = packet_for(texts, {"A": key["roles"]["B"], "B": key["roles"]["A"]})
+    return packet, encode_json({**key, "swapped": swapped})
 
 
 def prepare(brief_path, baseline_path, candidate_path, identity_markers):
@@ -167,13 +179,21 @@ def main():
                         help="new mapping file; keep it away from reviewers")
     parser.add_argument("--packet-out", type=Path,
                         help="new reviewer packet file (default: standard output)")
+    parser.add_argument("--swapped-packet-out", type=Path,
+                        help="also write the same material with A and B exchanged (needs --packet-out)")
     parser.add_argument("--identity-marker", action="append", default=[], help="known version label or path to reject")
     args = parser.parse_args()
+    if args.swapped_packet_out is not None and args.packet_out is None:
+        parser.error("--swapped-packet-out needs --packet-out")
     created = []
     used_stdout = False
     try:
         texts = read_inputs(args.brief, args.baseline, args.candidate, args.identity_marker)
         packet, key = build(texts)
+        packets = [(args.packet_out, packet)] if args.packet_out is not None else []
+        if args.swapped_packet_out is not None:
+            swapped_packet, key = add_swapped(texts, key)
+            packets.append((args.swapped_packet_out, swapped_packet))
         stdout = None
         if args.packet_out is None:
             stdout = getattr(sys.stdout, "buffer", None)
@@ -182,9 +202,10 @@ def main():
         with create_new(args.key_out, 0o600) as key_handle:
             created.append(args.key_out)
             if args.packet_out is not None:
-                with create_new(args.packet_out, 0o666) as packet_handle:
-                    created.append(args.packet_out)
-                    packet_handle.write(packet)
+                for path, content in packets:
+                    with create_new(path, 0o666) as packet_handle:
+                        created.append(path)
+                        packet_handle.write(content)
             else:
                 used_stdout = True
                 stdout.write(packet)
