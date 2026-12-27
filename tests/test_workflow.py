@@ -256,6 +256,30 @@ class DecisionTests(unittest.TestCase):
         state["stop_reason"] = "The user stopped the task."
         self.assertEqual(workflow.evaluate(state)["status"], "STOPPED")
 
+    def test_a_stop_or_block_reason_that_is_not_text_is_refused(self):
+        # These used to be ignored, so a task that had been stopped came out READY.
+        for field in ("stop_reason", "blocked_reason"):
+            for value in (True, False, 0, 1, ["The user stopped the task."], {"why": "no licence"}, [], {}):
+                with self.subTest(field=field, value=value):
+                    with self.assertRaisesRegex(ValueError, f"{field} must be text or null"):
+                        workflow.evaluate({**task_state(), field: value})
+            for value in (None, "", "  "):
+                with self.subTest(field=field, value=value):
+                    self.assertEqual(workflow.evaluate({**task_state(), field: value})["status"], "READY")
+
+    def test_a_misspelled_stop_or_block_key_is_refused(self):
+        for key, meant in (("stopped_reason", "stop_reason"), ("stopReason", "stop_reason"),
+                           ("Stop_Reason", "stop_reason"), ("stop-reason", "stop_reason"),
+                           ("block_reason", "blocked_reason"), ("blockedReason", "blocked_reason"),
+                           ("blocking_reason", "blocked_reason")):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, f"did you mean {meant}"):
+                    workflow.evaluate({**task_state(), key: "The user stopped the task."})
+        # Checkpoints may carry fields of their own; those are still left alone.
+        extra = {"goal": "g", "skip_reason": "s", "step_reason": "t", "reason": "r", "stop_reason_history": ["x"],
+                 "stopped_reason": None}
+        self.assertEqual(workflow.evaluate({**task_state(), **extra}), workflow.evaluate(task_state()))
+
     def test_missing_required_input_blocks_before_repair(self):
         state = task_state()
         state["evidence"]["export_test"].update(result="FAIL", exit_code=1)
@@ -310,6 +334,33 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual(process.returncode, 2)
             self.assertEqual(process.stdout, "")
             self.assertIn("workflow:", process.stderr)
+
+    def test_evaluate_rejects_a_key_written_twice(self):
+        # JSON keeps the last one, so a later null would hide the reason written first.
+        text = json.dumps(task_state())[:-1] + ', "stop_reason": "The user stopped the task.", "stop_reason": null}'
+        with tempfile.TemporaryDirectory() as folder:
+            checkpoint = Path(folder, "checkpoint.json")
+            checkpoint.write_text(text, encoding="utf-8")
+            process = self.invoke("evaluate", str(checkpoint))
+        self.assertEqual(process.returncode, 2)
+        self.assertEqual(process.stdout, "")
+        self.assertIn("duplicate JSON key: 'stop_reason'", process.stderr)
+
+    def test_evaluate_accepts_a_byte_order_mark(self):
+        with tempfile.TemporaryDirectory() as folder:
+            checkpoint = Path(folder, "checkpoint.json")
+            checkpoint.write_text(json.dumps(task_state()), encoding="utf-8-sig")
+            process = self.invoke("evaluate", str(checkpoint))
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertEqual(json.loads(process.stdout), workflow.evaluate(task_state()))
+
+    def test_evaluate_reports_json_that_is_nested_too_deeply(self):
+        with tempfile.TemporaryDirectory() as folder:
+            checkpoint = Path(folder, "checkpoint.json")
+            checkpoint.write_text("[" * 200_000, encoding="utf-8")
+            process = self.invoke("evaluate", str(checkpoint))
+        self.assertEqual((process.returncode, process.stdout), (2, ""))
+        self.assertEqual(process.stderr, "workflow: checkpoint JSON is nested too deeply\n")
 
     def test_evaluate_blocks_when_required_source_version_is_missing(self):
         state = task_state()
