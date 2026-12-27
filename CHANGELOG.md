@@ -6,8 +6,8 @@
 
 - 任务图带 BOM 也能读（`graph-runtime/workflow.py`）：旧版 Windows PowerShell（5.1）存的 UTF-8 文件开头有 BOM，`init` 原来报错退出；现在和收票脚本一样照常读。
 - `timeout_seconds` 写成几百位的整数时（`graph-runtime/reviewers.py`），原来打出 Python 内部错误；现在和别的超出范围的数一样，报 `must be > 0 and <= 3600 seconds`。
-- 任务图里的键写错会丢掉先后顺序（`graph-runtime/engine.py`）：`deps` 写成 `depends_on`、`dep`、`needs`，或者审批节点的 `kind` 写成 `type`，`init` 原来照收，键被悄悄丢掉，该等审批的任务不等审批就跑。现在看着像写错的键，`init` 报错退出，点出是哪个节点、应该是哪个键；`title`、`note` 这类不像的键照旧忽略。**原来能登记的图可能因此登记不了**，照提示改键名即可；已经登记的运行不受影响。
-- 审稿程序已经结束、它留下的子进程还占着输出时（`graph-runtime/reviewers.py`），执行器原来一直等到超时，付过费的报告丢掉，子进程也留着。现在（Linux、macOS）最多再等 5 秒，结束留下的那一组进程，照常收下报告；取消时也一样清理。另开了会话的子进程不在这一组里，仍会等到超时。Windows 上没有改。真实的 Claude Code、Codex CLI 会不会这样，没有验证。
+- 任务图里的键写错会丢掉先后顺序（`graph-runtime/engine.py`）：`deps` 写成 `depends_on`、`dependsOn`、`needs`，或者审批节点的 `kind` 写成 `type`，`init` 原来照收，键被悄悄丢掉，该等审批的任务不等审批就跑。现在看着像写错的键，`init` 报错退出，点出是哪个节点、应该是哪个键；`title`、`note` 这类不像的键照旧忽略。**原来能登记的图可能因此登记不了**，照提示改键名即可；已经登记的运行不受影响。
+- 审稿程序已经结束、它留下的子进程还占着输出时（`graph-runtime/reviewers.py`），执行器原来一直等到超时，付过费的报告丢掉。现在已经收到输出、又连续 5 秒没有新输出的，就收下报告；Linux、macOS 上同时结束留下的那一组进程，取消和超时时也一样清理。一点输出都没有的照旧等到超时，因为可能是留下的进程在干活。另开了会话的子进程，以及 Windows 上留下的子进程，不会被结束。真实的 Claude Code、Codex CLI 会不会这样，没有验证。
 - 更正 v1.14.0 一节里自动合并开关的说法：`AUTO_MERGE` 要设为 `on` 才启用，原来写反了。
 
 ## v1.14.0

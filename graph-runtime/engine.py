@@ -155,10 +155,9 @@ def _approval_token():
 
 
 NODE_KEYS = ("id", "kind", "deps", "inputs", "retry_safe", "retry_on_interrupt")
-NODE_KEY_ALIASES = {
-    "dependencies": "deps", "depends": "deps", "depends_on": "deps", "needs": "deps", "requires": "deps",
-    "after": "deps",
-}
+# Names other tools use for deps, without separators or capitals.
+DEPS_ALIASES = {"after", "blockedby", "depend", "dependency", "dependencies", "dependon", "depends", "dependson",
+                "needs", "prerequisites", "require", "requires", "waitfor", "waitsfor"}
 
 
 def _misspelled_node_key(entry):
@@ -167,15 +166,17 @@ def _misspelled_node_key(entry):
     Dropping such a key silently would drop a dependency or an approval gate. Any other key
     (a title, a note) is still ignored.
     """
+    known = {"".join(filter(str.isalnum, key)): key for key in NODE_KEYS if key != "id"}
     for key, value in entry.items():
         if not isinstance(key, str) or key in NODE_KEYS:
             continue
-        name = key.strip().lower().replace("-", "_")
-        meant = name if name in NODE_KEYS else NODE_KEY_ALIASES.get(name)
-        if name == "type" and value in ("task", "approval"):
-            meant = "kind"
-        if meant is None:
-            meant = next(iter(difflib.get_close_matches(name, NODE_KEYS, n=1, cutoff=0.8)), None)
+        name = "".join(filter(str.isalnum, key)).lower()
+        meant = "deps" if name in DEPS_ALIASES else known.get(
+            next(iter(difflib.get_close_matches(name, known, n=1, cutoff=0.8)), None))
+        if name == "type" or meant == "kind":
+            # Only a lost approval matters: every other node is a task anyway.
+            lost = isinstance(value, str) and value.strip().lower() == "approval" and "kind" not in entry
+            meant = "kind" if lost else None
         if meant is not None:
             return key, meant
     return None

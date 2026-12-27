@@ -79,6 +79,8 @@ class WorkflowCLITest(unittest.TestCase):
         """Dropped silently, such a key let a task run without waiting for its approval."""
         for key, value, meant in (("depends_on", ["draft"], "deps"), ("dep", ["draft"], "deps"),
                                   ("Deps", ["draft"], "deps"), ("needs", ["draft"], "deps"),
+                                  ("dependsOn", ["draft"], "deps"), ("blocked_by", ["draft"], "deps"),
+                                  ("Type", "Approval", "kind"),
                                   ("type", "approval", "kind"), ("knd", "approval", "kind"),
                                   ("input", {"text": "x"}, "inputs"), ("retry-safe", True, "retry_safe"),
                                   ("retry_on_interupt", False, "retry_on_interrupt")):
@@ -90,8 +92,9 @@ class WorkflowCLITest(unittest.TestCase):
 
     def test_init_still_ignores_notes_on_a_node(self):
         graph = self.write_graph([{"id": "draft", "title": "第一章", "note": "待核", "type": "chapter", "owner": ["a"],
-                                   "tags": {}}])
-        self.assertEqual(list(self.cli("init", graph)["nodes"]), ["draft"])
+                                   "tags": {}, "uid": "u-1", "ids": [1], "kid": "x"},
+                                  {"id": "gate", "kind": "approval", "type": "approval", "deps": ["draft"]}])
+        self.assertEqual(list(self.cli("init", graph)["nodes"]), ["draft", "gate"])
 
     def test_only_init_prepares_an_empty_database(self):
         db_path = self.workspace / "workflow.db"

@@ -19,7 +19,7 @@ LEADER = """
 import pathlib, subprocess, sys
 child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session={detached})
 pathlib.Path({pid_file!r}).write_text(str(child.pid))
-print("report")
+print("report", flush=True)
 sys.exit({code})
 """
 
@@ -52,7 +52,7 @@ class OrphanTests(unittest.TestCase):
 
     def run_leader(self, *, detached=False, code=0, grace=0.2, **options):
         script = LEADER.format(detached=detached, pid_file=str(self.pid_file), code=code)
-        with patch.object(reviewers, "ORPHAN_GRACE_SECONDS", grace):
+        with patch.object(reviewers, "QUIET_SECONDS", grace):
             return reviewers.run_subprocess_cancellable([sys.executable, "-c", script], **options)
 
     def assert_child_ends(self):
@@ -75,18 +75,42 @@ class OrphanTests(unittest.TestCase):
         stdout, _, returncode = self.run_leader(grace=60, timeout=2)
         self.assertEqual((stdout.strip(), returncode), (b"report", 0))
 
-    def test_an_orphan_outside_the_group_still_runs_into_the_timeout(self):
-        with patch.object(reviewers.threading.Event, "wait", autospec=True, side_effect=self.short_wait):
-            with self.assertRaises(TimeoutError):
-                self.run_leader(detached=True, timeout=2)
+    def test_a_report_is_kept_even_if_the_orphan_left_the_group(self):
+        stdout, _, returncode = self.run_leader(detached=True, timeout=30)
+        self.assertEqual((stdout.strip(), returncode), (b"report", 0))
 
-    real_wait = threading.Event.wait
+    def test_work_handed_to_a_background_process_is_waited_for(self):
+        with patch.object(reviewers, "QUIET_SECONDS", 0.2):
+            stdout, _, returncode = reviewers.run_subprocess_cancellable(
+                ["sh", "-c", "(sleep 1.5; echo REPORT) & exit 0"], timeout=30)
+        self.assertEqual((stdout, returncode), (b"REPORT\n", 0))
 
-    @classmethod
-    def short_wait(cls, event, timeout=None):
-        return cls.real_wait(event, None if timeout is None else min(timeout, 0.2))
+    def test_silence_until_the_deadline_is_still_a_timeout(self):
+        with self.assertRaises(TimeoutError):
+            reviewers.run_subprocess_cancellable(["sh", "-c", "sleep 60 & exit 0"], timeout=1)
+
+    def test_a_large_exchange_loses_nothing(self):
+        text = "稿件" * 400_000
+        stdout, stderr, returncode = reviewers.run_subprocess_cancellable(
+            [sys.executable, "-c", "import sys; d = sys.stdin.buffer.read(); sys.stderr.buffer.write(d); "
+                                   "sys.stdout.buffer.write(d)"], input_text=text, timeout=60)
+        self.assertEqual((stdout.decode(), stderr, returncode), (text, text, 0))
+
+    def test_a_process_that_does_not_read_its_input_is_not_an_error(self):
+        stdout, _, returncode = reviewers.run_subprocess_cancellable(
+            [sys.executable, "-c", "print('report')"], input_text="x" * 5_000_000, timeout=60)
+        self.assertEqual((stdout.strip(), returncode), (b"report", 0))
 
     def test_cancelling_after_the_cli_has_ended_ends_the_orphan(self):
+        for waitid in (True, False) if hasattr(os, "waitid") else (False,):
+            with self.subTest(waitid=waitid), patch.object(reviewers.os, "waitid", create=True,
+                                                           new=getattr(os, "waitid", None)):
+                if not waitid:
+                    del reviewers.os.waitid
+                self.pid_file.unlink(missing_ok=True)
+                self.cancel_and_check()
+
+    def cancel_and_check(self):
         cancel = threading.Event()
 
         def cancel_once_started():
@@ -101,7 +125,7 @@ class OrphanTests(unittest.TestCase):
         self.assert_child_ends()
 
     def test_the_same_holds_where_waitid_is_missing(self):
-        with patch.object(reviewers.os, "waitid", create=True):
+        with patch.object(reviewers.os, "waitid", create=True, new=None):
             del reviewers.os.waitid
             stdout, _, returncode = self.run_leader(timeout=30)
         self.assertEqual((stdout.strip(), returncode), (b"report", 0))
