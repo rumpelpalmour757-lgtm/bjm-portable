@@ -23,6 +23,7 @@
   - Claude 报的费用或用时是超出浮点数范围的整数时，原来丢掉整份报告；现在只当作没有报（`graph-runtime/claude_review.py`）。
   - 变体选择符、韩文填充符这类不显示的字符原来能藏住版本标记；现在比较时忽略，只有这类字符的文件算空文件（`scripts/blind_review.py`）。
   - 命令行参数和 Codex 报告里嵌套极深的 JSON，原来是 Python 内部错误；现在是普通报错。
+- 性能基线：新加 `benchmarks/baseline.py`、`benchmarks/contract.py` 和第一份数据 `benchmarks/results/phase2.json`（只在仓库里，不在 ZIP 里），见 `tools/VERIFICATION.md`。
 - `tools/mutation_replay.py` 有一条补丁对不上改过的 `reviewers.py`，跑到那里就退出；已改好，并改为先核对全部补丁、再并行跑。
 - 更正 v1.14.0 一节里自动合并开关的说法：`AUTO_MERGE` 要设为 `on` 才启用，原来写反了。
 
