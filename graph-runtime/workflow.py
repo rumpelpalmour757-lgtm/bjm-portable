@@ -224,23 +224,20 @@ def run_tasks(engine, args, *, claude_command=None, codex_command=None, cancel_e
     )
 
 
+def _require_positive(args, kind, *options):
+    for option in options:
+        value = getattr(args, option)
+        if value is not None and not 0 < value < math.inf:  # also refuses nan
+            raise ValueError(f"--{option.replace('_', '-')} must be a positive {kind}")
+
+
 def _validate_run_options(args):
     # Checked before the database is opened, so a bad limit leaves the file as it was.
-    if args.workers < 1:
-        raise ValueError("--workers must be a positive integer")
-    if args.claude_workers is not None and args.claude_workers < 1:
-        raise ValueError("--claude-workers must be a positive integer")
-    if args.codex_workers is not None and args.codex_workers < 1:
-        raise ValueError("--codex-workers must be a positive integer")
-    if args.max_cost_usd is not None and (not math.isfinite(args.max_cost_usd) or args.max_cost_usd <= 0):
-        raise ValueError("--max-cost-usd must be a positive number")
-    estimate = args.call_cost_estimate_usd
-    if estimate is not None and (not math.isfinite(estimate) or estimate <= 0):
-        raise ValueError("--call-cost-estimate-usd must be a positive number")
-    if estimate is not None and args.max_cost_usd is None:
+    _require_positive(args, "integer", "workers", "claude_workers", "codex_workers")
+    _require_positive(args, "number", "max_cost_usd", "call_cost_estimate_usd")
+    if args.call_cost_estimate_usd is not None and args.max_cost_usd is None:
         raise ValueError("--call-cost-estimate-usd requires --max-cost-usd")
-    if args.run_timeout is not None and (not math.isfinite(args.run_timeout) or args.run_timeout <= 0):
-        raise ValueError("--run-timeout must be a positive number")
+    _require_positive(args, "number", "run_timeout")
 
 
 def _validate_decision_options(args):

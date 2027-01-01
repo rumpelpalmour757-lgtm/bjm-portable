@@ -298,11 +298,10 @@ def _read_json(path):
 
 def _utf8_stdio():
     for stream, error_mode in ((sys.stdout, "strict"), (sys.stderr, "replace")):
-        if stream is not None and hasattr(stream, "reconfigure"):
-            try:
-                stream.reconfigure(encoding="utf-8", errors=error_mode)
-            except (AttributeError, OSError, ValueError):
-                pass
+        try:
+            stream.reconfigure(encoding="utf-8", errors=error_mode)
+        except (AttributeError, OSError, ValueError):  # AttributeError: no stream, or one that cannot be reconfigured
+            pass
 
 
 def main():
