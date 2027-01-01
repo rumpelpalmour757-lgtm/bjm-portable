@@ -15,6 +15,8 @@
 - `timeout_seconds` 写成几百位的整数时（`graph-runtime/reviewers.py`），原来打出 Python 内部错误；现在和别的超出范围的数一样，报 `must be > 0 and <= 3600 seconds`。
 - 任务图里的键写错会丢掉先后顺序（`graph-runtime/engine.py`）：`deps` 写成 `depends_on`、`dependsOn`、`needs`，或者审批节点的 `kind` 写成 `type`，`init` 原来照收，键被悄悄丢掉，该等审批的任务不等审批就跑。现在看着像写错的键，`init` 报错退出，点出是哪个节点、应该是哪个键；`title`、`note` 这类不像的键照旧忽略。**原来能登记的图可能因此登记不了**，照提示改键名即可；已经登记的运行不受影响。
 - 审稿程序已经结束、它留下的子进程还占着输出时（`graph-runtime/reviewers.py`），执行器原来一直等到超时，付过费的报告丢掉。现在已经收到输出、又连续 5 秒没有新输出的，就收下报告；Linux、macOS 上同时结束留下的那一组进程，取消和超时时也一样清理。一点输出都没有的照旧等到超时，因为可能是留下的进程在干活。另开了会话的子进程，以及 Windows 上留下的子进程，不会被结束。真实的 Claude Code、Codex CLI 会不会这样，没有验证。
+- 测试：新加状态机随机会话（`graph-runtime/tests/test_state_model.py`）和外部输入边界（两处 `test_boundaries.py`）的属性测试，找到六类还没修的问题，各留了标为“预期失败”的最小复现，见仓库里的 `tools/VERIFICATION.md` 反例 7 到 12。业务代码没有改。
+- `tools/mutation_replay.py` 有一条补丁对不上改过的 `reviewers.py`，跑到那里就退出；已改好，并改为先核对全部补丁、再并行跑。
 - 更正 v1.14.0 一节里自动合并开关的说法：`AUTO_MERGE` 要设为 `on` 才启用，原来写反了。
 
 ## v1.14.0

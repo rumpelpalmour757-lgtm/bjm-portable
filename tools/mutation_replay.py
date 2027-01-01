@@ -12,7 +12,9 @@ tree is changed.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -74,8 +76,7 @@ MUTATIONS = [
     ("text was encoded after the reviewer process started", "v1.13.1",
      [("graph-runtime/reviewers.py", 'payload = input_text.encode("utf-8") if input_text is not None else None',
        "payload = input_text"),
-      ("graph-runtime/reviewers.py", "proc.communicate(input=payload)",
-       'proc.communicate(input=payload.encode("utf-8") if payload is not None else None)')],
+      ("graph-runtime/reviewers.py", "proc.stdin.write(payload)", 'proc.stdin.write(payload.encode("utf-8"))')],
      (RUNTIME_TESTS, "test_properties.SubprocessEncodingProperties")),
     ("full-width and case variants of a marker slipped through", "v1.5.1",
      [("scripts/blind_review.py", 'value = unicodedata.normalize("NFKC", value).casefold()', "value = value")],
@@ -148,6 +149,41 @@ MUTATIONS = [
     ("costs were added as floats, so a budget worth three calls started a fourth", "unreleased",
      [("graph-runtime/engine.py", "return Decimal(repr(float(cost)))", "return Decimal(float(cost))")],
      (RUNTIME_TESTS, "test_properties.BudgetProperties")),
+    ("a mistyped or borrowed node key was dropped, and with it the order or the approval", "unreleased",
+     [("graph-runtime/engine.py", "        if meant is not None:\n            return key, meant\n", "")],
+     (RUNTIME_TESTS, "test_boundaries.GraphFileProperties")),
+    ("a graph file with a byte order mark was refused", "unreleased",
+     [("graph-runtime/workflow.py", 'args.graph.read_text(encoding="utf-8-sig")', 'args.graph.read_text(encoding="utf-8")')],
+     (RUNTIME_TESTS, "test_boundaries.GraphFileProperties")),
+    ("a timeout_seconds of some hundred digits ended in OverflowError", "unreleased",
+     [("graph-runtime/reviewers.py", "    except OverflowError:  # an integer", "    except ZeroDivisionError:  # an integer")],
+     (RUNTIME_TESTS, "test_boundaries.NumberProperties")),
+    ("editing a node in an older database lost what it had cost", "v1.13.1",
+     [("graph-runtime/engine.py", "**_cost_details(cost, None)} if cost > 0 else {}", "} if cost > 0 else {}")],
+     (RUNTIME_TESTS, "test_boundaries.NumberProperties")),
+    ("a stop reason under another name was dropped", "unreleased",
+     [("scripts/workflow.py", "    _refuse_misspelled_reasons(state)\n", "")],
+     (SCRIPT_TESTS, "tests.test_boundaries.CheckpointKeyProperties")),
+    ("a checkpoint with a byte order mark was refused", "unreleased",
+     [("scripts/workflow.py", 'encoding="utf-8-sig"', 'encoding="utf-8"')],
+     (SCRIPT_TESTS, "tests.test_boundaries.CheckpointKeyProperties")),
+    ("an edit left what depends on the node as it was", "guard",
+     [("graph-runtime/engine.py", "for name in sorted(affected):\n                    revision", "for name in [node_id]:\n                    revision")],
+     (RUNTIME_TESTS, "test_state_model.StateMachineProperties")),
+    ("interrupted work that is not retry-safe was started again", "guard",
+     [("graph-runtime/engine.py", 'state = "PENDING" if safe else "UNCERTAIN"\n            self._update', 'state = "PENDING"\n            self._update')],
+     (RUNTIME_TESTS, "test_state_model.StateMachineProperties")),
+    ("a task was handed to the pool before its RUNNING mark was saved", "guard",
+     [("graph-runtime/engine.py", '"STARTED", attempt=attempt, fingerprint=fingerprint)\n                    db.commit()\n',
+       '"STARTED", attempt=attempt, fingerprint=fingerprint)\n')],
+     (RUNTIME_TESTS, "test_state_model.StateMachineProperties")),
+    ("an operation cut short was saved halfway", "guard",
+     [("graph-runtime/engine.py", "            with db:\n                yield db\n        finally:\n",
+       "            yield db\n        finally:\n            sqlite3.Connection.commit(db)\n")],
+     (RUNTIME_TESTS, "test_state_model.StateMachineProperties")),
+    ("a retry left no trace in the log", "guard",
+     [("graph-runtime/engine.py", '            self._event(db, run_id, node_id, "RETRY_REQUESTED", attempt=row["attempt"], previous=row["status"])\n', "")],
+     (RUNTIME_TESTS, "test_state_model.StateMachineProperties")),
     ("a result was saved only with the next write", "guard",
      [("graph-runtime/engine.py", "                        db.commit()\n                        del futures[future]\n                        if group",
        "                        del futures[future]\n                        if group")],
@@ -213,40 +249,55 @@ def run_tests(root, directory, target):
     return completed.returncode, sorted({int(seed) for seed in SEED.findall(output)}), output
 
 
+def replay(mutation):
+    """Run one bug's test on the current code and with the bug put back; return the row and the clean output."""
+    bug, release, patches, (directory, target) = mutation
+    with tempfile.TemporaryDirectory(prefix="bjm-mutation-") as temp:
+        root = Path(temp)
+        copy_repository(root)
+        clean_code, _, clean_output = run_tests(root, directory, target)
+        for path, current, old in patches:
+            file = root / path
+            text = file.read_text(encoding="utf-8")
+            file.write_text(text.replace(current, old), encoding="utf-8")
+            try:
+                # Code that no longer compiles fails every test and would show nothing.
+                compile(file.read_text(encoding="utf-8"), path, "exec")
+            except SyntaxError as error:
+                raise SystemExit(f"{bug}: the patch breaks {path}: {error}") from error
+        code, seeds, output = run_tests(root, directory, target)
+    return {"bug": bug, "fixed_in": release, "test": target, "passes_on_current_code": clean_code == 0,
+            "fails_with_bug_restored": code != 0, "failing_seeds": seeds,
+            "summary": output.strip().splitlines()[-1] if output.strip() else ""}, clean_output
+
+
+def check_patches():
+    """Every patch must match once before anything runs, so a stale one is named at once, with all the others."""
+    stale = [f"{bug}: expected one match in {path}, found {count}"
+             for bug, _, patches, _ in MUTATIONS for path, current, _ in patches
+             if (count := (ROOT / path).read_text(encoding="utf-8").count(current)) != 1]
+    if stale:
+        raise SystemExit("\n".join(stale))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="bugs replayed at the same time")
     args = parser.parse_args()
+    check_patches()
     rows = []
-    for bug, release, patches, (directory, target) in MUTATIONS:
-        with tempfile.TemporaryDirectory(prefix="bjm-mutation-") as temp:
-            root = Path(temp)
-            copy_repository(root)
-            clean_code, _, clean_output = run_tests(root, directory, target)
-            for path, current, old in patches:
-                file = root / path
-                text = file.read_text(encoding="utf-8")
-                count = text.count(current)
-                if count != 1:
-                    raise SystemExit(f"{bug}: expected one match in {path}, found {count}")
-                file.write_text(text.replace(current, old), encoding="utf-8")
-                try:
-                    # Code that no longer compiles fails every test and would show nothing.
-                    compile(file.read_text(encoding="utf-8"), path, "exec")
-                except SyntaxError as error:
-                    raise SystemExit(f"{bug}: the patch breaks {path}: {error}") from error
-            code, seeds, output = run_tests(root, directory, target)
-        rows.append({"bug": bug, "fixed_in": release, "test": target, "passes_on_current_code": clean_code == 0,
-                     "fails_with_bug_restored": code != 0, "failing_seeds": seeds,
-                     "summary": output.strip().splitlines()[-1] if output.strip() else ""})
-        if clean_code != 0:
-            print(clean_output, file=sys.stderr)
-        if not args.json:
-            row = rows[-1]
-            shown = ", ".join(map(str, seeds[:8])) + (" ..." if len(seeds) > 8 else "")
-            print(f"{'CAUGHT' if row['fails_with_bug_restored'] and row['passes_on_current_code'] else 'MISSED':6}  "
-                  f"{release:14} {bug} -> {target} | {len(seeds)} failing seeds: {shown or '-'} | {row['summary']}",
-                  flush=True)
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        for row, clean_output in pool.map(replay, MUTATIONS):
+            rows.append(row)
+            if not row["passes_on_current_code"]:
+                print(clean_output, file=sys.stderr)
+            if not args.json:
+                seeds = row["failing_seeds"]
+                shown = ", ".join(map(str, seeds[:8])) + (" ..." if len(seeds) > 8 else "")
+                print(f"{'CAUGHT' if row['fails_with_bug_restored'] and row['passes_on_current_code'] else 'MISSED':6}  "
+                      f"{row['fixed_in']:14} {row['bug']} -> {row['test']} | {len(seeds)} failing seeds: {shown or '-'} | "
+                      f"{row['summary']}", flush=True)
     if args.json:
         print(json.dumps(rows, indent=2))
     return 0 if all(row["fails_with_bug_restored"] and row["passes_on_current_code"] for row in rows) else 1

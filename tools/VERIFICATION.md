@@ -9,9 +9,11 @@
 - 引擎属性测试：`python3 -B -m unittest discover -s graph-runtime/tests -p 'test_properties.py'`
 - 引擎不变量：`python3 -B -m unittest discover -s graph-runtime/tests -p 'test_invariants.py'`
 - 新旧引擎逐事件对照：`python3 -B -m unittest discover -s graph-runtime/tests -p 'test_differential.py'`。旧引擎是 `graph-runtime/tests/engine_v0_2_1.py`，v1.13.1 的 `engine.py` 的原样副本；第一项测试先核它的 SHA-256，改动过就报错。副本随包走，所以 CI 和解压的 ZIP 里也会真的比。要和别的版本比，用 `BJM_DIFF_BASE=<标签或提交>` 从 git 读那一版的引擎；读不到，或者读到的和正在测的一模一样，就跳过，并写明原因。
+- 状态机随机会话：`python3 -B -m unittest discover -s graph-runtime/tests -p 'test_state_model.py'`
+- 外部输入的边界：`python3 -B -m unittest discover -s graph-runtime/tests -p 'test_boundaries.py'` 和 `python3 -B -m unittest tests.test_boundaries`。里面标 `expectedFailure` 的是还没修的反例（见反例 7 到 12）；修好以后 unittest 会报“意外通过”并判失败，提醒把标记拿掉。
 - 脚本属性测试：`python3 -B -m unittest tests.test_properties`
 - 每条属性测试会跑很多个随机种子。失败时报告会写出种子号，用 `BJM_PROPERTY_SEED=<种子>` 只重放那一个。`BJM_PROPERTY_SCALE=10` 把每条的用例数乘 10，用来在本地多找反例。`BJM_EXHAUSTIVE=1` 把穷举的规模各加一个节点。
-- 把旧 bug 放回代码看测试能不能抓到：`python3 -B tools/mutation_replay.py`。它在临时目录里改代码，不动工作区。
+- 把旧 bug 放回代码看测试能不能抓到：`python3 -B tools/mutation_replay.py`。它在临时目录里改代码，不动工作区；默认按 CPU 数并行，`--jobs 1` 逐个跑。开跑前先核对每条补丁都还对得上当前代码，对不上的一次列全。
 - 性能：`python3 -B benchmarks/bench_engine.py`，加 `--engine 某个/engine.py` 可以测别的版本，加 `--chain N` 测 N 个节点的链。
 
 ## 修过的 bug 和对应的属性测试
@@ -45,6 +47,12 @@
 | v1.5.1 | 全角、大小写、零宽字符、空白、反斜杠、重复或带 `./` 的斜杠、JSON 转义、网址编码让版本标记漏过 | `BlindReviewProperties` |
 | v1.5.1 | 只有 BOM、零宽字符或空白的文件不算空 | `BlindReviewProperties` |
 | v1.8.1 | 带 BOM 的选票被拒；嵌套极深的 JSON 抛出内部错误 | `ReviewVoteProperties` |
+| v1.13.1 | 旧库里的花费只存在输出里，`edit` 清掉输出就丢了 | `test_boundaries.NumberProperties` |
+| 未发布 | 写错或借来的节点键被丢掉，先后顺序或审批跟着没了 | `GraphFileProperties` |
+| 未发布 | 带 BOM 的任务图、检查点被拒 | `GraphFileProperties`、`CheckpointKeyProperties` |
+| 未发布 | 几百位的 `timeout_seconds` 打出内部错误 | `test_boundaries.NumberProperties` |
+| 未发布 | 换了写法的停止、阻塞原因被丢掉，停下的任务判成 `READY` | `CheckpointKeyProperties` |
+| 防备 | `edit` 没有重置下游；中断后重做不可重试的工作；`RUNNING` 没存就启动；操作只存了一半；操作没记日志 | `StateMachineProperties` |
 
 ## 隐式不变量
 
@@ -73,6 +81,13 @@
 | I19 | 加一个非必需的检查，不论证据是什么，都不改变 `evaluate` 的结论 | 随机 600 例 | 成立 |
 | I20 | 证据绑定的版本和当前版本不同时，结果是 `STALE`，不会是 PASS | 随机 300 例 | 成立 |
 | I21 | `fingerprint` 按 64 KiB 分块读，结果等于整个文件的 SHA-256（含正好跨块边界的大小） | 随机 40 例 | 成立 |
+| I22 | 只凭事件日志就能重放出每个节点的状态、尝试次数和修订号，而且每一步都是允许的转换 | 随机 100 段会话，每段 14 个操作，混合 `run`、`edit`、`retry`、`resolve`、`approve`、`reject`，同一个库里两次运行交错 | 成立 |
+| I23 | 被拒绝的操作不改数据库的任何一行 | 同上 | 成立 |
+| I24 | 不是 `PENDING` 的节点，依赖全部是 `SUCCEEDED`；同一个库里别的运行不受影响 | 同上 | 成立 |
+| I25 | 不可重试的任务，可能有外部影响的执行最多一次（`InputRejected` 承诺没有影响，不算） | 同上，加上 I26 的崩溃 | 成立 |
+| I26 | 进程死在任何一条数据库语句或提交上，留下的状态仍满足 I22、I24、I25，下一次 `run` 之后没有节点停在 `RUNNING` | 随机 100 段会话，每段 10 次，在随机的语句上中断；是模拟的，不是真的杀进程或断电 | 成立 |
+| I27 | Claude、Codex 返回任何 JSON，适配器要么读出有据的报告，要么报自己的错误 | 随机各 2000 例，不含反例 7、10 的两类 | 除反例 7、10 外成立 |
+| I28 | 收票计数：每票恰好算一次，按版本算，不受 A、B 对调影响 | 随机 300 例 | 成立 |
 
 ## 反例
 
@@ -117,6 +132,43 @@
 - 原因：花费按浮点数累加，三个 0.7 加起来略小于 2.1，没有“达到上限”。换成 `math.fsum` 也不够：0.7 这个浮点数本身就略小于 0.7。
 - 修法：每笔花费和上限都按写出来的十进制数（`repr`）换成 `Decimal` 再累加、再比较；写进事件的仍是普通数字。
 - 测试：`BudgetProperties` 的 `test_a_budget_worth_n_calls_starts_n_calls`，三个固定例加随机的价格、次数和续跑位置。
+
+反例 7 到 12 都**还没修**，业务代码没有动。每条都有标着 `expectedFailure` 的最小复现；在临时副本里试过修法，修后这 12 项测试都通过。
+
+### 反例 7（未修）：CLI 报的整数超出浮点数范围，付过费的报告丢掉
+
+- 复现：Claude 的结果里 `total_cost_usd` 或 `duration_ms` 是 `10**309` 这样的整数，其余都正常。
+- 行为：`claude_review._extract_metrics` 抛出 `OverflowError`，有效的报告丢掉；调用本来就失败时，真正的原因也被它盖住。引擎（v1.14.0）和 `timeout_seconds` 修过同样的问题，这里漏了。真实 CLI 没见过这样的数。
+
+### 反例 8（未修）：键里两个字母写反，审批没了
+
+- 复现：`{"id": "send", "dpes": ["gate"]}`，`init` 照收，`send` 不等 `gate` 就跑；`{"id": "gate", "kidn": "approval"}` 成了普通任务。
+- 原因：`_misspelled_node_key` 的相似度门槛是 0.8，四个字母的键写反两个只有 0.75。`deps`、`kind` 各有三种写反都漏，`retry_safe`、`retry_on_interrupt` 不漏。少写、多写一个字母都拦得住（已穷举）。
+
+### 反例 9（未修）：任务图里重复的键，审批没了
+
+- 复现：`{"id": "send", "deps": ["gate"], "deps": []}`，`gate` 是审批。Python 读 JSON 时留最后一个，`send` 不等审批就跑。
+- `scripts/` 下两个读 JSON 的脚本都拒绝重复的键，图执行器的 `init`、`edit`、`resolve` 不查。
+
+### 反例 10（未修）：嵌套极深的 JSON 是 Python 内部错误
+
+- 复现一：命令行 `edit`、`resolve` 的参数是 20 万个 `[`，打出 `RecursionError`；`init` 读文件时没有这个问题。
+- 复现二：Codex 的最后一条消息是同样的内容，适配器抛 `RecursionError`；Claude 适配器会报成报告错误。节点照样停在失败状态，只是说不清原因。
+
+### 反例 11（未修）：检查点里的关口换个写法就失效
+
+- 复现：`external_action` 写成 `externalAction`，没有审批也判 `READY`；`requires_isolation` 写成 `requiresIsolation`，没有隔离审查也判 `READY`；`max_revisions: 0` 写成 `maxRevisions: 0`，该停下的判成 `REVISE`。
+- 和已修的“停止原因换了写法”是同一类，那次只修了 `stop_reason`、`blocked_reason`。
+
+### 反例 12（未修）：变体选择符能藏住版本标记
+
+- 复现：标记 `prodrun9`，材料里写 `prod<U+FE0F>run9`，看起来一样，盲评检查放行。
+- 原因：`drop_format_characters` 只去掉 Cf 类字符，U+FE0F 是 Mn 类。U+034F、U+180B、U+115F、U+3164、U+E0100 也一样。`references/blind-review.md` 的“查不到的写法”没有列出这一种。
+
+### 存疑，没有写成测试
+
+- 任务图顶层的 `edges` 会被悄悄忽略，节点的 `parents`、`upstream`、`prereqs`、`depends_upon` 等叫法也会。要不要拦是设计取舍。
+- Codex 报告里重复的 `findings` 键只留最后一个，前面的意见会丢。
 
 ## 有意的差别
 
