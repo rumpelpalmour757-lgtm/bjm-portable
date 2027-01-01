@@ -131,7 +131,7 @@
 - 修法：两个审批之间有没查过的任务才查，和 v1.13.1 查的地方一样。
 - 测试：`test_differential.py` 的 `test_a_call_that_failed_before_the_deadline_is_stored_as_failed`，和一项随机对照（只有准备审批时时钟才走）。修之前随机对照的 300 个种子里有 13 个失败。
 
-### 反例 6（v1.14.0 之后已修）：预算正好等于几次调用的花费时，多派发一次
+### 反例 6（v1.15.0 已修）：预算正好等于几次调用的花费时，多派发一次
 
 - 复现：`--workers 1`，每次调用估价 0.7，`--max-cost-usd 2.1`。旧引擎（v0.2.1、v0.2.2 都这样）派发 4 次，应是 3 次；估价 0.1、上限 1.0 时派发 11 次，应是 10 次。
 - 原因：花费按浮点数累加，三个 0.7 加起来略小于 2.1，没有“达到上限”。换成 `math.fsum` 也不够：0.7 这个浮点数本身就略小于 0.7。
@@ -140,37 +140,37 @@
 
 反例 7 到 12 是同一批找到、同一批修的（v1.14.0 之后）。下面写的“行为”都是修之前的。测试在两处 `test_boundaries.py`。
 
-### 反例 7（v1.14.0 之后已修）：CLI 报的整数超出浮点数范围，付过费的报告丢掉
+### 反例 7（v1.15.0 已修）：CLI 报的整数超出浮点数范围，付过费的报告丢掉
 
 - 复现：Claude 的结果里 `total_cost_usd` 或 `duration_ms` 是 `10**309` 这样的整数，其余都正常。
 - 行为：`claude_review._extract_metrics` 抛出 `OverflowError`，有效的报告丢掉；调用本来就失败时，真正的原因也被它盖住。引擎（v1.14.0）和 `timeout_seconds` 修过同样的问题，这里漏了。真实 CLI 没见过这样的数。
 - 修法：改用引擎的 `_valid_cost`，放不进浮点数的当作没有报。
 
-### 反例 8（v1.14.0 之后已修）：键里两个字母写反，审批没了
+### 反例 8（v1.15.0 已修）：键里两个字母写反，审批没了
 
 - 复现：`{"id": "send", "dpes": ["gate"]}`，`init` 照收，`send` 不等 `gate` 就跑；`{"id": "gate", "kidn": "approval"}` 成了普通任务。
 - 原因：`_misspelled_node_key` 的相似度门槛是 0.8，四个字母的键写反两个只有 0.75。`deps`、`kind` 各有三种写反都漏，`retry_safe`、`retry_on_interrupt` 不漏。少写、多写一个字母都拦得住（已穷举）。
 - 修法：相邻两个字母写反也算写错。审查时又找到同类的 `dependancies`、`prerequisite`、`blocked_on`，以及写成 `node_type`、`tpye` 的审批，一并拦住。`required`、`dependents` 这类近似的普通键照收。用旧版登记过的运行不受影响，里面已经丢掉的审批也不会补回来。
 
-### 反例 9（v1.14.0 之后已修）：任务图里重复的键，审批没了
+### 反例 9（v1.15.0 已修）：任务图里重复的键，审批没了
 
 - 复现：`{"id": "send", "deps": ["gate"], "deps": []}`，`gate` 是审批。Python 读 JSON 时留最后一个，`send` 不等审批就跑。
 - `scripts/` 下两个读 JSON 的脚本都拒绝重复的键，图执行器的 `init`、`edit`、`resolve` 不查。
 - 修法：三处都拒绝重复的键，嵌套在里面的也查。
 
-### 反例 10（v1.14.0 之后已修）：嵌套极深的 JSON 是 Python 内部错误
+### 反例 10（v1.15.0 已修）：嵌套极深的 JSON 是 Python 内部错误
 
 - 复现一：命令行 `edit`、`resolve` 的参数是 20 万个 `[`，打出 `RecursionError`；`init` 读文件时没有这个问题。
 - 复现二：Codex 的最后一条消息是同样的内容，适配器抛 `RecursionError`；Claude 适配器会报成报告错误。节点照样停在失败状态，只是说不清原因。
 - 修法：两处都接住 `RecursionError`，报成普通错误。
 
-### 反例 11（v1.14.0 之后已修）：检查点里的关口换个写法就失效
+### 反例 11（v1.15.0 已修）：检查点里的关口换个写法就失效
 
 - 复现：`external_action` 写成 `externalAction`，没有审批也判 `READY`；`requires_isolation` 写成 `requiresIsolation`，没有隔离审查也判 `READY`；`max_revisions: 0` 写成 `maxRevisions: 0`，该停下的判成 `REVISE`。
 - 和已修的“停止原因换了写法”是同一类，那次只修了 `stop_reason`、`blocked_reason`。
 - 修法：这几个键（加上 `revision_count`）换写法、错一两个字母都报错；检查项上名字含 `isolat`、值为 `true` 的未知键也报错。**没有拦**换了说法的修订上限，例如 `maximum_revisions`、`revision_limit`，写在 `references/runtime.md`；它们最多让 `STOPPED` 变成 `REVISE`，不会变成 `READY`。代价是 `external_action_id` 这类紧贴着关口名字的备注键也会被拒。
 
-### 反例 12（v1.14.0 之后已修）：变体选择符能藏住版本标记
+### 反例 12（v1.15.0 已修）：变体选择符能藏住版本标记
 
 - 复现：标记 `prodrun9`，材料里写 `prod<U+FE0F>run9`，看起来一样，盲评检查放行。
 - 原因：`drop_format_characters` 只去掉 Cf 类字符，U+FE0F 是 Mn 类。U+034F、U+180B、U+115F、U+3164、U+E0100 也一样。`references/blind-review.md` 的“查不到的写法”没有列出这一种。
