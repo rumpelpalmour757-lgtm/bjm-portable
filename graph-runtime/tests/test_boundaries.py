@@ -1,8 +1,7 @@
 """What reaches the graph runtime from outside: graph files, command-line JSON, and the reports of two CLIs.
 
-Fixed bugs are written as properties of a whole class of inputs. Tests marked expectedFailure are open
-counterexamples (tools/VERIFICATION.md, counterexamples 7 to 10): each holds the smallest case found. Once the
-bug is fixed the test passes, unittest reports an unexpected success, and the mark must go.
+Fixed bugs are written as properties of a whole class of inputs. Tests named after a counterexample
+(tools/VERIFICATION.md, 7 to 10) hold the smallest case that was found before the fix.
 """
 
 from contextlib import closing
@@ -33,12 +32,12 @@ def envelope(**changes):
 
 
 def odd_value(rng, depth=2):
-    """Any JSON value, except integers too large for a float: those are counterexample 7."""
+    """Any JSON value, integers too large for a float included."""
     kind = rng.randint(0, 8 if depth else 5)
     if kind == 0:
         return rng.choice((None, True, False))
     if kind == 1:
-        return rng.choice((0, -1, 7, 10 ** 300, -10 ** 300))
+        return rng.choice((0, -1, 7, 10 ** 300, -10 ** 300, 10 ** 309, -10 ** 400))
     if kind == 2:
         return rng.choice((0.5, -0.0, 1e308, math.nan, math.inf, -math.inf))
     if kind <= 5:
@@ -103,15 +102,50 @@ class GraphFileProperties(unittest.TestCase):
                     with self.subTest(typo=typo):
                         self.assert_refused({"version": "1", "nodes": [{"id": "a", typo: value}]}, typo)
 
-    @unittest.expectedFailure
     def test_counterexample_8_two_letters_swapped_drop_an_approval(self):
-        """{"id": "send", "dpes": ["gate"]} is accepted, and send runs without waiting for gate."""
+        """{"id": "send", "dpes": ["gate"]} was accepted, and send ran without waiting for gate."""
         self.assert_refused({"version": "1", "nodes": [{"id": "gate", "kind": "approval"},
                                                        {"id": "send", "dpes": ["gate"]}]}, "dpes")
 
-    @unittest.expectedFailure
     def test_counterexample_8_two_letters_swapped_turn_an_approval_into_a_task(self):
         self.assert_refused({"version": "1", "nodes": [{"id": "gate", "kidn": "approval"}]}, "kidn")
+
+    def test_swapping_any_two_neighbouring_letters_is_refused(self):
+        for key, value in (("deps", []), ("kind", "approval"), ("retry_safe", True), ("retry_on_interrupt", True)):
+            for at in range(len(key) - 1):
+                typo = key[:at] + key[at + 1] + key[at] + key[at + 2:]
+                if typo != key:
+                    with self.subTest(typo=typo):
+                        self.assert_refused({"version": "1", "nodes": [{"id": "a", typo: value}]}, typo)
+
+    def test_common_misspellings_of_borrowed_names_are_refused(self):
+        for key in ("dependancies", "dependecies", "depedencies", "dependancy", "depnds_on", "prerequisite", "blocked_on"):
+            with self.subTest(key=key):
+                self.assert_refused({"version": "1", "nodes": [{"id": "a", key: []}]}, key)
+        for key in ("type", "tpye", "node_type", "nodeType"):
+            with self.subTest(key=key):
+                self.assert_refused({"version": "1", "nodes": [{"id": "a", key: "approval"}]}, key)
+                bjm_engine._validated_graph({"version": "1", "nodes": [{"id": "a", key: "draft"}]})
+
+    def test_ordinary_notes_on_a_node_are_left_alone(self):
+        notes = ("title", "note", "description", "desc", "required", "requirement", "needed", "dependents", "dependent",
+                 "blocked", "waiting", "tags", "tips", "steps", "kinds_of_text", "priority", "prerelease", "owner",
+                 "retries", "input_notes", "depth", "department", "independent", "types")
+        graph = bjm_engine._validated_graph({"version": "1", "nodes": [{"id": "a", **dict.fromkeys(notes, "x")}]})
+        self.assertEqual(graph["nodes"], [{"id": "a", "kind": "task", "deps": [], "inputs": {}, "retry_safe": False}])
+
+    def test_a_repeated_key_is_refused_wherever_json_comes_in(self):
+        """At any depth of a graph file, and in the JSON that edit and resolve take."""
+        with Workspace() as workspace:
+            workspace.engine().init("r", {"version": "1", "nodes": [{"id": "a"}]})
+            before = workspace.engine().status("r")
+            for text in ('{"x": 1, "x": 1}', '{"x": [{"y": 1, "y": 2}]}'):
+                for command in ("edit", "resolve"):
+                    code, error = command_line(workspace.path, command, "a", text)
+                    self.assertEqual(code, 2)
+                    self.assertIn("duplicate JSON key", error)
+                self.assertIsNone(self.started_from('{"version": "1", "nodes": [{"id": "a", "inputs": %s}]}' % text))
+            self.assertEqual(workspace.engine().status("r"), before)
 
     def started_from(self, text):
         """What a run starts from this graph file, or None when init refuses it."""
@@ -129,9 +163,8 @@ class GraphFileProperties(unittest.TestCase):
         self.assertEqual(self.started_from('{"version": "1", "nodes": [{"id": "gate", "kind": "approval"}, '
                                            '{"id": "send", "deps": ["gate"]}]}'), [])
 
-    @unittest.expectedFailure
     def test_counterexample_9_a_repeated_key_drops_an_approval(self):
-        """Python keeps the last of two equal keys, so send starts although its first deps names the approval."""
+        """Python keeps the last of two equal keys, so send started although its first deps named the approval."""
         self.assertFalse(self.started_from('{"version": "1", "nodes": [{"id": "gate", "kind": "approval"}, '
                                            '{"id": "send", "deps": ["gate"], "deps": []}]}'))
 
@@ -158,9 +191,8 @@ class GraphFileProperties(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertTrue(error.startswith("workflow: "), error[:200])
 
-    @unittest.expectedFailure
     def test_counterexample_10_deep_json_on_the_command_line_is_a_traceback(self):
-        """edit and resolve parse their JSON before main() catches anything, so this ends in a RecursionError."""
+        """edit and resolve parse their JSON before main() catches anything, so this ended in a RecursionError."""
         with Workspace() as workspace:
             workspace.engine().init("r", {"version": "1", "nodes": [{"id": "a"}]})
             self.assertEqual(command_line(workspace.path, "edit", "a", DEEP)[0], 2)
@@ -196,16 +228,13 @@ class ReportProperties(unittest.TestCase):
             with self.subTest(stdout=stdout[:12]), self.assertRaises(REVIEW_ERRORS):
                 claude_review._parse_report_with_metrics(stdout, CANDIDATE)
 
-    @unittest.expectedFailure
     def test_counterexample_7_an_integer_cost_too_large_for_a_float_loses_the_report(self):
-        """A good report with total_cost_usd = 10**309 ends in OverflowError instead of being kept."""
+        """A good report with total_cost_usd = 10**309 ended in OverflowError instead of being kept."""
         self.assertEqual(self.claude(envelope(total_cost_usd=10 ** 309)), {})
 
-    @unittest.expectedFailure
     def test_counterexample_7_an_integer_duration_too_large_for_a_float_loses_the_report(self):
         self.assertIsNotNone(self.claude(envelope(duration_ms=10 ** 309)))
 
-    @unittest.expectedFailure
     def test_counterexample_7_the_same_integer_hides_why_a_call_failed(self):
         self.assertIsNone(claude_review._envelope_cost(json.dumps({"total_cost_usd": 10 ** 309})))
 
@@ -224,9 +253,8 @@ class ReportProperties(unittest.TestCase):
         for_all(self, 2000, body)
         self.assertEqual(reviewers._parse_codex_report(json.dumps({"findings": [FINDING]}), CANDIDATE), [FINDING])
 
-    @unittest.expectedFailure
     def test_counterexample_10_a_deep_codex_message_is_a_python_error(self):
-        """The Claude adapter refuses the same text as a report error; the Codex adapter raises RecursionError."""
+        """The Claude adapter refuses the same text as a report error; the Codex adapter raised RecursionError."""
         with self.assertRaises(reviewers.CodexReportError):
             reviewers._parse_codex_report(DEEP, CANDIDATE)
 

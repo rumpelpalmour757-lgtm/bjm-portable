@@ -2,12 +2,11 @@
 
 import hashlib
 import json
-import math
 import re
 import sys
 from tempfile import TemporaryDirectory
 
-from engine import InputRejected
+from engine import InputRejected, _valid_cost
 from reviewers import (
     DEFAULT_TIMEOUT_SECONDS,
     FINDING_FIELDS,
@@ -69,12 +68,11 @@ def _reported_models(result):
 def _extract_metrics(result):
     """Extract optional cost_usd and duration_ms only when reported by the CLI envelope."""
     metrics = {}
-    cost = result.get("total_cost_usd")
-    if isinstance(cost, (int, float)) and not isinstance(cost, bool) and math.isfinite(float(cost)) and cost >= 0:
-        metrics["cost_usd"] = float(cost)
+    cost = _valid_cost(result.get("total_cost_usd"))
+    if cost is not None:
+        metrics["cost_usd"] = cost
     duration = result.get("duration_ms")
-    if (isinstance(duration, (int, float)) and not isinstance(duration, bool)
-            and math.isfinite(float(duration)) and duration >= 0):
+    if _valid_cost(duration) is not None:  # the same rule: a finite nonnegative number that fits a float
         metrics["duration_ms"] = duration
     return metrics
 

@@ -2,6 +2,7 @@
 """Select a declared route and evaluate versioned evidence without side effects."""
 
 import argparse
+import difflib
 import hashlib
 import json
 import re
@@ -69,6 +70,11 @@ RESULTS = ("PASS", "FAIL", "NOT_APPLICABLE")
 # Other spellings of stop_reason and blocked_reason, compared by letters only and without case. Read as an
 # unrelated key, one of them would let a stopped task come out READY.
 STOP_KEY = re.compile(r"(?:(stop|stopped|stopping)|(?:block|blocked|blocker|blocking))reasons?")
+
+# Keys whose loss under another spelling would loosen a verdict. A lost evidence or allow_not_applicable only
+# tightens it, so those are not listed.
+STATE_GATES = ("external_action", "revision_count", "max_revisions")
+CHECK_GATES = ("requires_isolation",)
 
 
 def route(intent, domain, complex=False):
@@ -157,6 +163,18 @@ def _refuse_misspelled_reasons(state):
             raise ValueError(f"unknown key {key!r}; did you mean {'stop_reason' if found[1] else 'blocked_reason'}?")
 
 
+def _refuse_misspelled_gates(record, gates):
+    """Refuse a key that is a gate in another convention (externalAction) or a letter or so away from one."""
+    known = {gate.replace("_", ""): gate for gate in gates}
+    for key, value in record.items():
+        if not isinstance(key, str) or key in gates or value is None:
+            continue
+        name = re.sub(r"[\W_]", "", key).casefold()
+        close = difflib.get_close_matches(name, known, n=1, cutoff=0.9)
+        if close:
+            raise ValueError(f"unknown key {key!r}; did you mean {known[close[0]]}?")
+
+
 def _approved(action, versions, required_refs):
     approval = _mapping(action.get("approval", {}), "external_action.approval")
     ref = action.get("artifact_ref")
@@ -173,6 +191,7 @@ def evaluate(state):
     """Evaluate recorded facts. The caller is responsible for authentic receipts."""
     state = _mapping(state, "state")
     _refuse_misspelled_reasons(state)
+    _refuse_misspelled_gates(state, STATE_GATES)
     stop_reason, blocked_reason = _reason(state, "stop_reason"), _reason(state, "blocked_reason")
     versions = _mapping(state.get("versions"), "versions")
     evidence = _mapping(state.get("evidence", {}), "evidence")
@@ -192,6 +211,11 @@ def evaluate(state):
     required_refs = set()
     for check in checks:
         check = _mapping(check, "check")
+        _refuse_misspelled_gates(check, CHECK_GATES)
+        for key, value in check.items():
+            # requires_isolated, needs_isolation: set to true, it can only mean the gate. A note is text.
+            if value is True and "isolat" in str(key).casefold() and key not in CHECK_GATES:
+                raise ValueError(f"unknown key {key!r}; did you mean requires_isolation?")
         check_id = check.get("id")
         if not _text(check_id) or check_id in outcomes:
             raise ValueError("check ids must be nonempty and unique")

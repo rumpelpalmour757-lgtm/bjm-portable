@@ -426,7 +426,7 @@ def _parse_codex_report(text, candidate):
     """Parse and ground-check the structured JSON output produced by codex exec."""
     try:
         payload = json.loads(text)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise CodexReportError(f"Codex output is not valid JSON: {exc}") from exc
     if not isinstance(payload, dict) or set(payload.keys()) != {"findings"}:
         raise CodexReportError("Codex output must be an object with only a findings key")

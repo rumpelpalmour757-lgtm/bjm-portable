@@ -1,7 +1,6 @@
 """Inputs at the edge of the protocol scripts: checkpoint keys, ballots with a tally, and invisible characters.
 
-Tests marked expectedFailure are open counterexamples (tools/VERIFICATION.md, counterexamples 11 and 12), each
-with the smallest case found. Once the bug is fixed unittest reports an unexpected success, and the mark must go.
+Tests named after a counterexample (tools/VERIFICATION.md, 11 and 12) hold the smallest case found before the fix.
 """
 
 from collections import Counter
@@ -56,18 +55,15 @@ class CheckpointKeyProperties(unittest.TestCase):
         except ValueError:
             pass
 
-    @unittest.expectedFailure
     def test_counterexample_11_an_unapproved_action_under_another_spelling_is_ready(self):
-        """externalAction instead of external_action: the action has no approval and the verdict is READY."""
+        """externalAction instead of external_action: the action had no approval and the verdict was READY."""
         self.not_ready(checkpoint(externalAction={"action": "publish"}))
 
-    @unittest.expectedFailure
     def test_counterexample_11_a_dropped_isolation_requirement_is_ready(self):
         state = checkpoint()
         state["checks"][0]["requiresIsolation"] = True
         self.not_ready(state)
 
-    @unittest.expectedFailure
     def test_counterexample_11_a_dropped_revision_limit_allows_another_revision(self):
         state = checkpoint(maxRevisions=0)
         state["evidence"]["c"]["result"] = "FAIL"
@@ -75,6 +71,38 @@ class CheckpointKeyProperties(unittest.TestCase):
             self.assertEqual(workflow.evaluate(state)["status"], "STOPPED")
         except ValueError:
             pass
+
+    def test_a_gate_under_any_spelling_is_refused(self):
+        gates = (("external_action", "state"), ("max_revisions", "state"), ("revision_count", "state"),
+                 ("requires_isolation", "check"))
+
+        def body(rng):
+            gate, place = rng.choice(gates)
+            key = respelled(gate.split("_"), rng)
+            at = rng.randrange(len(gate) - 1)
+            if gate[at] != "_" and gate[at + 1] != "_" and rng.random() < 0.5:
+                key = gate[:at] + rng.choice((gate[at + 1:], gate[at] + gate[at:], gate[at + 1] + gate[at] + gate[at + 2:]))
+            if key == gate:
+                return
+            state = checkpoint()
+            (state if place == "state" else state["checks"][0])[key] = rng.choice((True, 0, 1, {"action": "publish"}))
+            with self.assertRaisesRegex(ValueError, f"did you mean {gate}", msg=key):
+                workflow.evaluate(state)
+        for_all(self, 500, body)
+
+    def test_an_isolation_requirement_in_other_words_is_refused(self):
+        for key in ("requires_isolated", "requires_context_isolation", "needs_isolation", "isolation_required", "isolated"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "did you mean requires_isolation"):
+                state = checkpoint()
+                state["checks"][0][key] = True
+                workflow.evaluate(state)
+
+    def test_ordinary_notes_are_left_alone(self):
+        state = checkpoint(**{key: "x" for key in (
+            "note", "action", "revision", "revision_note", "revisions_log", "reviewer", "isolation_note", "external_links",
+            "action_items", "max_tokens", "retry_note", "task", "owner", "external_reviewers", "count")})
+        state["checks"][0].update({key: "x" for key in ("note", "isolation", "isolation_note", "title", "requires", "owner")})
+        self.assertEqual(workflow.evaluate(state)["status"], "READY")
 
     def test_a_byte_order_mark_changes_no_json_input(self):
         """v1.8.1 and after v1.14.0 (cb6fd77): files written by Windows PowerShell 5.1 start with one."""
@@ -125,9 +153,24 @@ class InvisibleCharacterProperties(unittest.TestCase):
             with self.subTest(code=hex(code)):
                 self.refused(f"made by prod{chr(code)}run9 today")
 
-    @unittest.expectedFailure
+    def test_no_ignorable_character_hides_a_marker_or_makes_a_file(self):
+        """Every default-ignorable block: joiners, fillers, variation selectors, tags."""
+        for code in (0x34F, 0x115F, 0x1160, 0x17B4, 0x17B5, *range(0x180B, 0x1810), 0x3164, 0xFFA0,
+                     *range(0xFE00, 0xFE10), 0xE0001, 0xE0041, 0xE0100, 0xE01EF):
+            with self.subTest(code=hex(code)):
+                self.refused(f"made by prod{chr(code)}run9 today")
+                self.refused(chr(code) * 3)
+
+    def test_an_invisible_character_before_an_accent_hides_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory) / f"input-file-{name}.txt" for name in ("x", "y", "z")]
+            for path, content in zip(paths, ("the brief", "another output", "by re\u034f\u0301sum now")):
+                path.write_text(content, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                blind_review.read_inputs(*paths, ["r\u00e9sum"])
+
     def test_counterexample_12_a_variation_selector_hides_a_marker(self):
-        """U+FE0F draws nothing but is category Mn, not Cf: prod<U+FE0F>run9 reads as prodrun9 and is let through."""
+        """U+FE0F draws nothing but is category Mn, not Cf: prod<U+FE0F>run9 reads as prodrun9 and was let through."""
         self.refused("made by prod\ufe0frun9 today")
 
 

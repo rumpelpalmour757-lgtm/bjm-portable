@@ -172,8 +172,15 @@ def _approval_token():
 
 NODE_KEYS = ("id", "kind", "deps", "inputs", "retry_safe", "retry_on_interrupt")
 # Names other tools use for deps, without separators or capitals.
-DEPS_ALIASES = {"after", "blockedby", "depend", "dependency", "dependencies", "dependon", "depends", "dependson",
+DEPS_ALIASES = {"after", "blockedby", "blockedon", "depend", "dependency", "dependencies", "dependon", "depends", "dependson",
                 "needs", "prerequisites", "require", "requires", "waitfor", "waitsfor"}
+# Long enough to be told from other words when mistyped (dependancies); "requires" is too near "required".
+LONG_DEPS_ALIASES = ("dependencies", "dependency", "dependson", "prerequisites")
+
+
+def _swapped_letters(name, key):
+    """Whether name is key with two neighbouring letters swapped: too far apart for difflib in a short key."""
+    return name != key and any(key[:at] + key[at + 1] + key[at] + key[at + 2:] == name for at in range(len(key) - 1))
 
 
 def _misspelled_node_key(entry):
@@ -187,9 +194,12 @@ def _misspelled_node_key(entry):
         if not isinstance(key, str) or key in NODE_KEYS:
             continue
         name = "".join(filter(str.isalnum, key)).lower()
-        meant = "deps" if name in DEPS_ALIASES else known.get(
-            next(iter(difflib.get_close_matches(name, known, n=1, cutoff=0.8)), None))
-        if name == "type" or meant == "kind":
+        close = (difflib.get_close_matches(name, known, n=1, cutoff=0.8)
+                 or [other for other in known if _swapped_letters(name, other)])
+        meant = known[close[0]] if close else None
+        if name in DEPS_ALIASES or difflib.get_close_matches(name, LONG_DEPS_ALIASES, n=1, cutoff=0.85):
+            meant = "deps"
+        if name in ("type", "nodetype") or _swapped_letters(name, "type") or meant == "kind":
             # Only a lost approval matters: every other node is a task anyway.
             lost = isinstance(value, str) and value.strip().lower() == "approval" and "kind" not in entry
             meant = "kind" if lost else None

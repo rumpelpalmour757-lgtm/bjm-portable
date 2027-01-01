@@ -79,11 +79,10 @@ MUTATIONS = [
       ("graph-runtime/reviewers.py", "proc.stdin.write(payload)", 'proc.stdin.write(payload.encode("utf-8"))')],
      (RUNTIME_TESTS, "test_properties.SubprocessEncodingProperties")),
     ("full-width and case variants of a marker slipped through", "v1.5.1",
-     [("scripts/blind_review.py", 'value = unicodedata.normalize("NFKC", value).casefold()', "value = value")],
+     [("scripts/blind_review.py", 'value = unicodedata.normalize("NFKC", drop_format_characters(value)).casefold()', "value = value")],
      (SCRIPT_TESTS, "tests.test_properties.BlindReviewProperties.test_every_disguised_marker_is_refused")),
     ("zero-width characters hid a marker", "v1.5.1",
-     [("scripts/blind_review.py", "return tidy_separators(drop_format_characters(value).replace(\"\\\\\", \"/\"))",
-       "return tidy_separators(value.replace(\"\\\\\", \"/\"))")],
+     [("scripts/blind_review.py", "return value.translate(table) if table else value", "return value")],
      (SCRIPT_TESTS, "tests.test_properties.BlindReviewProperties.test_every_disguised_marker_is_refused")),
     ("a file of only a BOM or zero-width characters was not empty", "v1.5.1",
      [("scripts/blind_review.py", "if not drop_format_characters(value).strip():", "if not value.strip():")],
@@ -152,6 +151,28 @@ MUTATIONS = [
     ("a mistyped or borrowed node key was dropped, and with it the order or the approval", "unreleased",
      [("graph-runtime/engine.py", "        if meant is not None:\n            return key, meant\n", "")],
      (RUNTIME_TESTS, "test_boundaries.GraphFileProperties")),
+    ("two swapped letters in a node key dropped the order or the approval", "unreleased",
+     [("graph-runtime/engine.py", "    return name != key and any(", "    return False and any(")],
+     (RUNTIME_TESTS, "test_boundaries.GraphFileProperties")),
+    ("a repeated JSON key dropped an approval", "unreleased",
+     [("graph-runtime/workflow.py", "        if key in result:\n", "        if False:\n")],
+     (RUNTIME_TESTS, "test_boundaries.GraphFileProperties")),
+    ("deep JSON on the command line was a traceback", "unreleased",
+     [("graph-runtime/workflow.py", "except (ValueError, RecursionError) as error", "except ValueError as error")],
+     (RUNTIME_TESTS, "test_boundaries.GraphFileProperties")),
+    ("a deep Codex message was a Python error", "unreleased",
+     [("graph-runtime/reviewers.py", "except (ValueError, RecursionError) as exc", "except ValueError as exc")],
+     (RUNTIME_TESTS, "test_boundaries.ReportProperties")),
+    ("an integer too large for a float lost a paid report", "unreleased",
+     [("graph-runtime/claude_review.py", '_valid_cost(result.get("total_cost_usd"))',
+       '(lambda cost: None if cost is None else float(cost))(result.get("total_cost_usd"))')],
+     (RUNTIME_TESTS, "test_boundaries.ReportProperties")),
+    ("a gate under another spelling was dropped from a checkpoint", "unreleased",
+     [("scripts/workflow.py", "        if close:\n            raise ValueError", "        if False:\n            raise ValueError")],
+     (SCRIPT_TESTS, "tests.test_boundaries.CheckpointKeyProperties")),
+    ("variation selectors and fillers hid a marker", "unreleased",
+     [("scripts/blind_review.py", ' == "Cf" or any(low <= character <= high for low, high in IGNORABLE)', ' == "Cf"')],
+     (SCRIPT_TESTS, "tests.test_boundaries.InvisibleCharacterProperties")),
     ("a graph file with a byte order mark was refused", "unreleased",
      [("graph-runtime/workflow.py", 'args.graph.read_text(encoding="utf-8-sig")', 'args.graph.read_text(encoding="utf-8")')],
      (RUNTIME_TESTS, "test_boundaries.GraphFileProperties")),
@@ -249,13 +270,20 @@ def run_tests(root, directory, target):
     return completed.returncode, sorted({int(seed) for seed in SEED.findall(output)}), output
 
 
+def run_clean(test):
+    """Run one test on a copy of the current code; several bugs can share the result."""
+    with tempfile.TemporaryDirectory(prefix="bjm-mutation-") as temp:
+        copy_repository(Path(temp))
+        code, _, output = run_tests(Path(temp), *test)
+    return code, output
+
+
 def replay(mutation):
-    """Run one bug's test on the current code and with the bug put back; return the row and the clean output."""
+    """Put one bug back and run its test."""
     bug, release, patches, (directory, target) = mutation
     with tempfile.TemporaryDirectory(prefix="bjm-mutation-") as temp:
         root = Path(temp)
         copy_repository(root)
-        clean_code, _, clean_output = run_tests(root, directory, target)
         for path, current, old in patches:
             file = root / path
             text = file.read_text(encoding="utf-8")
@@ -266,9 +294,9 @@ def replay(mutation):
             except SyntaxError as error:
                 raise SystemExit(f"{bug}: the patch breaks {path}: {error}") from error
         code, seeds, output = run_tests(root, directory, target)
-    return {"bug": bug, "fixed_in": release, "test": target, "passes_on_current_code": clean_code == 0,
+    return {"bug": bug, "fixed_in": release, "test": target,
             "fails_with_bug_restored": code != 0, "failing_seeds": seeds,
-            "summary": output.strip().splitlines()[-1] if output.strip() else ""}, clean_output
+            "summary": output.strip().splitlines()[-1] if output.strip() else ""}
 
 
 def check_patches():
@@ -288,10 +316,14 @@ def main():
     check_patches()
     rows = []
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        for row, clean_output in pool.map(replay, MUTATIONS):
+        tests = list(dict.fromkeys(test for *_, test in MUTATIONS))
+        clean = dict(zip(tests, pool.map(run_clean, tests)))
+        for code, output in clean.values():
+            if code != 0:
+                print(output, file=sys.stderr)
+        for (*_, test), row in zip(MUTATIONS, pool.map(replay, MUTATIONS)):
+            row["passes_on_current_code"] = clean[test][0] == 0
             rows.append(row)
-            if not row["passes_on_current_code"]:
-                print(clean_output, file=sys.stderr)
             if not args.json:
                 seeds = row["failing_seeds"]
                 shown = ", ".join(map(str, seeds[:8])) + (" ..." if len(seeds) > 8 else "")

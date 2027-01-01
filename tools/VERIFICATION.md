@@ -10,7 +10,7 @@
 - 引擎不变量：`python3 -B -m unittest discover -s graph-runtime/tests -p 'test_invariants.py'`
 - 新旧引擎逐事件对照：`python3 -B -m unittest discover -s graph-runtime/tests -p 'test_differential.py'`。旧引擎是 `graph-runtime/tests/engine_v0_2_1.py`，v1.13.1 的 `engine.py` 的原样副本；第一项测试先核它的 SHA-256，改动过就报错。副本随包走，所以 CI 和解压的 ZIP 里也会真的比。要和别的版本比，用 `BJM_DIFF_BASE=<标签或提交>` 从 git 读那一版的引擎；读不到，或者读到的和正在测的一模一样，就跳过，并写明原因。
 - 状态机随机会话：`python3 -B -m unittest discover -s graph-runtime/tests -p 'test_state_model.py'`
-- 外部输入的边界：`python3 -B -m unittest discover -s graph-runtime/tests -p 'test_boundaries.py'` 和 `python3 -B -m unittest tests.test_boundaries`。里面标 `expectedFailure` 的是还没修的反例（见反例 7 到 12）；修好以后 unittest 会报“意外通过”并判失败，提醒把标记拿掉。
+- 外部输入的边界：`python3 -B -m unittest discover -s graph-runtime/tests -p 'test_boundaries.py'` 和 `python3 -B -m unittest tests.test_boundaries`。名字里带 `counterexample` 的是反例 7 到 12 修好之前找到的最小例子。
 - 脚本属性测试：`python3 -B -m unittest tests.test_properties`
 - 每条属性测试会跑很多个随机种子。失败时报告会写出种子号，用 `BJM_PROPERTY_SEED=<种子>` 只重放那一个。`BJM_PROPERTY_SCALE=10` 把每条的用例数乘 10，用来在本地多找反例。`BJM_EXHAUSTIVE=1` 把穷举的规模各加一个节点。
 - 把旧 bug 放回代码看测试能不能抓到：`python3 -B tools/mutation_replay.py`。它在临时目录里改代码，不动工作区；默认按 CPU 数并行，`--jobs 1` 逐个跑。开跑前先核对每条补丁都还对得上当前代码，对不上的一次列全。
@@ -86,7 +86,7 @@
 | I24 | 不是 `PENDING` 的节点，依赖全部是 `SUCCEEDED`；同一个库里别的运行不受影响 | 同上 | 成立 |
 | I25 | 不可重试的任务，可能有外部影响的执行最多一次（`InputRejected` 承诺没有影响，不算） | 同上，加上 I26 的崩溃 | 成立 |
 | I26 | 进程死在任何一条数据库语句或提交上，留下的状态仍满足 I22、I24、I25，下一次 `run` 之后没有节点停在 `RUNNING` | 随机 100 段会话，每段 10 次，在随机的语句上中断；是模拟的，不是真的杀进程或断电 | 成立 |
-| I27 | Claude、Codex 返回任何 JSON，适配器要么读出有据的报告，要么报自己的错误 | 随机各 2000 例，不含反例 7、10 的两类 | 除反例 7、10 外成立 |
+| I27 | Claude、Codex 返回任何 JSON，适配器要么读出有据的报告，要么报自己的错误 | 随机各 2000 例 | 成立（反例 7、10 已修） |
 | I28 | 收票计数：每票恰好算一次，按版本算，不受 A、B 对调影响 | 随机 300 例 | 成立 |
 
 ## 反例
@@ -133,37 +133,43 @@
 - 修法：每笔花费和上限都按写出来的十进制数（`repr`）换成 `Decimal` 再累加、再比较；写进事件的仍是普通数字。
 - 测试：`BudgetProperties` 的 `test_a_budget_worth_n_calls_starts_n_calls`，三个固定例加随机的价格、次数和续跑位置。
 
-反例 7 到 12 都**还没修**，业务代码没有动。每条都有标着 `expectedFailure` 的最小复现；在临时副本里试过修法，修后这 12 项测试都通过。
+反例 7 到 12 是同一批找到、同一批修的（v1.14.0 之后）。下面写的“行为”都是修之前的。测试在两处 `test_boundaries.py`。
 
-### 反例 7（未修）：CLI 报的整数超出浮点数范围，付过费的报告丢掉
+### 反例 7（v1.14.0 之后已修）：CLI 报的整数超出浮点数范围，付过费的报告丢掉
 
 - 复现：Claude 的结果里 `total_cost_usd` 或 `duration_ms` 是 `10**309` 这样的整数，其余都正常。
 - 行为：`claude_review._extract_metrics` 抛出 `OverflowError`，有效的报告丢掉；调用本来就失败时，真正的原因也被它盖住。引擎（v1.14.0）和 `timeout_seconds` 修过同样的问题，这里漏了。真实 CLI 没见过这样的数。
+- 修法：改用引擎的 `_valid_cost`，放不进浮点数的当作没有报。
 
-### 反例 8（未修）：键里两个字母写反，审批没了
+### 反例 8（v1.14.0 之后已修）：键里两个字母写反，审批没了
 
 - 复现：`{"id": "send", "dpes": ["gate"]}`，`init` 照收，`send` 不等 `gate` 就跑；`{"id": "gate", "kidn": "approval"}` 成了普通任务。
 - 原因：`_misspelled_node_key` 的相似度门槛是 0.8，四个字母的键写反两个只有 0.75。`deps`、`kind` 各有三种写反都漏，`retry_safe`、`retry_on_interrupt` 不漏。少写、多写一个字母都拦得住（已穷举）。
+- 修法：相邻两个字母写反也算写错。审查时又找到同类的 `dependancies`、`prerequisite`、`blocked_on`，以及写成 `node_type`、`tpye` 的审批，一并拦住。`required`、`dependents` 这类近似的普通键照收。用旧版登记过的运行不受影响，里面已经丢掉的审批也不会补回来。
 
-### 反例 9（未修）：任务图里重复的键，审批没了
+### 反例 9（v1.14.0 之后已修）：任务图里重复的键，审批没了
 
 - 复现：`{"id": "send", "deps": ["gate"], "deps": []}`，`gate` 是审批。Python 读 JSON 时留最后一个，`send` 不等审批就跑。
 - `scripts/` 下两个读 JSON 的脚本都拒绝重复的键，图执行器的 `init`、`edit`、`resolve` 不查。
+- 修法：三处都拒绝重复的键，嵌套在里面的也查。
 
-### 反例 10（未修）：嵌套极深的 JSON 是 Python 内部错误
+### 反例 10（v1.14.0 之后已修）：嵌套极深的 JSON 是 Python 内部错误
 
 - 复现一：命令行 `edit`、`resolve` 的参数是 20 万个 `[`，打出 `RecursionError`；`init` 读文件时没有这个问题。
 - 复现二：Codex 的最后一条消息是同样的内容，适配器抛 `RecursionError`；Claude 适配器会报成报告错误。节点照样停在失败状态，只是说不清原因。
+- 修法：两处都接住 `RecursionError`，报成普通错误。
 
-### 反例 11（未修）：检查点里的关口换个写法就失效
+### 反例 11（v1.14.0 之后已修）：检查点里的关口换个写法就失效
 
 - 复现：`external_action` 写成 `externalAction`，没有审批也判 `READY`；`requires_isolation` 写成 `requiresIsolation`，没有隔离审查也判 `READY`；`max_revisions: 0` 写成 `maxRevisions: 0`，该停下的判成 `REVISE`。
 - 和已修的“停止原因换了写法”是同一类，那次只修了 `stop_reason`、`blocked_reason`。
+- 修法：这几个键（加上 `revision_count`）换写法、错一两个字母都报错；检查项上名字含 `isolat`、值为 `true` 的未知键也报错。**没有拦**换了说法的修订上限，例如 `maximum_revisions`、`revision_limit`，写在 `references/runtime.md`；它们最多让 `STOPPED` 变成 `REVISE`，不会变成 `READY`。代价是 `external_action_id` 这类紧贴着关口名字的备注键也会被拒。
 
-### 反例 12（未修）：变体选择符能藏住版本标记
+### 反例 12（v1.14.0 之后已修）：变体选择符能藏住版本标记
 
 - 复现：标记 `prodrun9`，材料里写 `prod<U+FE0F>run9`，看起来一样，盲评检查放行。
 - 原因：`drop_format_characters` 只去掉 Cf 类字符，U+FE0F 是 Mn 类。U+034F、U+180B、U+115F、U+3164、U+E0100 也一样。`references/blind-review.md` 的“查不到的写法”没有列出这一种。
+- 修法：Unicode 定为“默认可忽略”的字符全部去掉再比，归一化之前先去一遍。只有这类字符的文件现在算空文件。空字符、盲文空格 U+2800 仍然能藏住标记，已写进“查不到的写法”。另有一种不自然的写法反而从拦变成放行：标记末尾的字母后面夹一个不可见字符、再跟组合重音（显示出来是另一个字母）；没有那个不可见字符时，新旧版本都放行。
 
 ### 存疑，没有写成测试
 

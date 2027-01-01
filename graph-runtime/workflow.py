@@ -54,10 +54,20 @@ def demo_handler(fail_before):
     return handle
 
 
+def _unique_keys(pairs):
+    """Refuse a repeated key: Python would keep only the last, and a repeated deps could drop an approval."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key!r}")
+        result[key] = value
+    return result
+
+
 def object_argument(value):
     try:
-        data = json.loads(value)
-    except json.JSONDecodeError as error:
+        data = json.loads(value, object_pairs_hook=_unique_keys)
+    except (ValueError, RecursionError) as error:
         raise argparse.ArgumentTypeError(str(error)) from error
     if not isinstance(data, dict):
         raise argparse.ArgumentTypeError("provide a JSON object")
@@ -273,7 +283,7 @@ def main():
         run_id = args.run_id
         if args.command == "init":
             # utf-8-sig accepts the byte order mark that Windows PowerShell 5.1 writes for "UTF8".
-            graph = json.loads(args.graph.read_text(encoding="utf-8-sig"))
+            graph = json.loads(args.graph.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_keys)
             engine.init(run_id, graph, check=lambda nodes: check_review_nodes(nodes, "correct the graph"))
         elif args.command == "run":
             if args.fail_before and args.fail_before not in engine.status(run_id)["nodes"]:
