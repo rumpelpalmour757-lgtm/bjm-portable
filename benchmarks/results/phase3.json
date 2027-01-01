@@ -1,0 +1,279 @@
+{
+ "scenarios": {
+  "wide": {
+   "per_second": 2950.830899316877,
+   "per_second_range": [
+    2604.5710941566613,
+    3143.218111821481
+   ],
+   "p50_ms": 0.16949699988799694,
+   "p99_ms": 2.109594000103243,
+   "latency_samples": 9995,
+   "peak_mb": 32.8984375,
+   "counters": {
+    "commits": 4001,
+    "sqlite_steps": 584000,
+    "hashed_bytes": 275587
+   }
+  },
+  "chain": {
+   "per_second": 2062.268859488241,
+   "per_second_range": [
+    1588.9732375916392,
+    2288.789985238683
+   ],
+   "p50_ms": 0.4339699999036384,
+   "p99_ms": 1.349513999912233,
+   "latency_samples": 4995,
+   "peak_mb": 29.3046875,
+   "counters": {
+    "commits": 2001,
+    "sqlite_steps": 292000,
+    "hashed_bytes": 270947
+   }
+  },
+  "limited": {
+   "per_second": 1161.3489680061875,
+   "per_second_range": [
+    1075.2016818426637,
+    1356.1776264878322
+   ],
+   "p50_ms": 0.7372739999027544,
+   "p99_ms": 2.012904999901366,
+   "latency_samples": 4995,
+   "peak_mb": 28.6328125,
+   "counters": {
+    "commits": 2001,
+    "sqlite_steps": 292000,
+    "hashed_bytes": 157696
+   }
+  },
+  "fan_in": {
+   "per_second": 56.5443008937709,
+   "per_second_range": [
+    55.06218478428763,
+    59.74790923143864
+   ],
+   "p50_ms": 2.138873999911084,
+   "p99_ms": 86.81524000007812,
+   "latency_samples": 175,
+   "peak_mb": 118.03125,
+   "counters": {
+    "commits": 73,
+    "sqlite_steps": 10200,
+    "hashed_bytes": 52407349
+   }
+  },
+  "big_inputs": {
+   "per_second": 128.29397699271212,
+   "per_second_range": [
+    117.91498780204812,
+    132.75667345064
+   ],
+   "p50_ms": 1.299282999980278,
+   "p99_ms": 11.170429000003423,
+   "latency_samples": 295,
+   "peak_mb": 104.68359375,
+   "counters": {
+    "commits": 121,
+    "sqlite_steps": 17200,
+    "hashed_bytes": 10235090
+   }
+  },
+  "approvals": {
+   "per_second": 100.56843024143006,
+   "per_second_range": [
+    81.95188658373858,
+    102.79539750642853
+   ],
+   "p50_ms": 8.996146000072258,
+   "p99_ms": 15.800574999957462,
+   "latency_samples": 2000,
+   "peak_mb": 28.37890625,
+   "counters": {
+    "commits": 1201,
+    "sqlite_steps": 22794200,
+    "hashed_bytes": 333826
+   }
+  },
+  "own_history": {
+   "per_second": 186.6625466507641,
+   "per_second_range": [
+    150.6931273551775,
+    199.23707938347076
+   ],
+   "p50_ms": 0.7704999998168205,
+   "p99_ms": 2.8847989999576384,
+   "latency_samples": 95,
+   "peak_mb": 57.88671875,
+   "counters": {
+    "commits": 41,
+    "sqlite_steps": 765900,
+    "hashed_bytes": 2678
+   }
+  },
+  "other_history": {
+   "per_second": 255.6458196911218,
+   "per_second_range": [
+    216.39370584300733,
+    281.2438702022943
+   ],
+   "p50_ms": 0.8690029999343096,
+   "p99_ms": 9.935657000141873,
+   "latency_samples": 95,
+   "peak_mb": 28.16796875,
+   "counters": {
+    "commits": 61,
+    "sqlite_steps": 2657200,
+    "hashed_bytes": 9504
+   }
+  },
+  "edit_cycle": {
+   "per_second": 78.23707440544322,
+   "per_second_range": [
+    70.80766441416102,
+    84.46134057905012
+   ],
+   "p50_ms": 12.309426999991047,
+   "p99_ms": 18.380039000021497,
+   "latency_samples": 300,
+   "peak_mb": 28.16796875,
+   "counters": {
+    "commits": 581,
+    "sqlite_steps": 2379200,
+    "hashed_bytes": 35453
+   }
+  },
+  "reading": {
+   "per_second": 20.575054386291367,
+   "per_second_range": [
+    17.704370257538717,
+    20.80204931554054
+   ],
+   "p50_ms": 47.68023200017524,
+   "p99_ms": 62.60206899992227,
+   "latency_samples": 200,
+   "peak_mb": 66.73828125,
+   "counters": {
+    "commits": 81,
+    "sqlite_steps": 55500,
+    "hashed_bytes": 5377
+   }
+  },
+  "command_line": {
+   "per_second": 10.098175692693573,
+   "per_second_range": [
+    9.597573664271524,
+    11.043317107662054
+   ],
+   "p50_ms": 93.64830799995616,
+   "p99_ms": 128.3975480000663,
+   "latency_samples": 60,
+   "peak_mb": 28.16796875,
+   "counters": {
+    "commits": 0,
+    "sqlite_steps": 1200,
+    "hashed_bytes": 0
+   }
+  },
+  "cli_floor": {
+   "per_second": 10.506387145311885,
+   "per_second_range": [
+    10.076999859079255,
+    11.669621588283816
+   ],
+   "p50_ms": 87.80277099981504,
+   "p99_ms": 141.51457799994205,
+   "latency_samples": 60,
+   "peak_mb": 28.16796875,
+   "counters": {
+    "commits": 0,
+    "sqlite_steps": 1200,
+    "hashed_bytes": 0
+   }
+  },
+  "blind_review": {
+   "per_second": 1.0610620632814947,
+   "per_second_range": [
+    0.9756594776082756,
+    1.0630747858665306
+   ],
+   "p50_ms": 942.4519399999554,
+   "p99_ms": 1024.9477639999895,
+   "latency_samples": 5,
+   "peak_mb": 72.71875,
+   "counters": {
+    "commits": 0,
+    "sqlite_steps": 0,
+    "hashed_bytes": 0
+   }
+  }
+ },
+ "code": {
+  "graph-runtime/claude_review.py": {
+   "code_lines": 148,
+   "functions": 6,
+   "branches": 34,
+   "syntax_nodes": 953
+  },
+  "graph-runtime/demo.py": {
+   "code_lines": 57,
+   "functions": 3,
+   "branches": 15,
+   "syntax_nodes": 470
+  },
+  "graph-runtime/engine.py": {
+   "code_lines": 717,
+   "functions": 60,
+   "branches": 253,
+   "syntax_nodes": 6787
+  },
+  "graph-runtime/reviewers.py": {
+   "code_lines": 423,
+   "functions": 22,
+   "branches": 133,
+   "syntax_nodes": 3038
+  },
+  "graph-runtime/workflow.py": {
+   "code_lines": 269,
+   "functions": 16,
+   "branches": 86,
+   "syntax_nodes": 2305
+  },
+  "scripts/blind_review.py": {
+   "code_lines": 181,
+   "functions": 22,
+   "branches": 42,
+   "syntax_nodes": 1709
+  },
+  "scripts/check_review_votes.py": {
+   "code_lines": 127,
+   "functions": 9,
+   "branches": 47,
+   "syntax_nodes": 1102
+  },
+  "scripts/workflow.py": {
+   "code_lines": 283,
+   "functions": 16,
+   "branches": 103,
+   "syntax_nodes": 2339
+  },
+  "total": {
+   "code_lines": 2205,
+   "functions": 154,
+   "branches": 713,
+   "syntax_nodes": 18703
+  }
+ },
+ "seed": 20270101,
+ "repeat": 5,
+ "checker_sha256": "7e33a728f072dd3c9a4823f89b23d9dc4e6f18ca1d515ac835ec1838b0d9d954",
+ "engine_sha256": "c18846559af14493b4183c0658375df9fa49a2f1757d6424d58f85dbe85e4dcc",
+ "machine": {
+  "python": "3.13.18",
+  "sqlite": "3.55.0",
+  "cpus": 4,
+  "system": "Linux-6.18.44-fc-v5796-x86_64-with-glibc2.39",
+  "load_before": 1.2978515625
+ }
+}

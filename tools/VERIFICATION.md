@@ -14,7 +14,8 @@
 - 脚本属性测试：`python3 -B -m unittest tests.test_properties`
 - 每条属性测试会跑很多个随机种子。失败时报告会写出种子号，用 `BJM_PROPERTY_SEED=<种子>` 只重放那一个。`BJM_PROPERTY_SCALE=10` 把每条的用例数乘 10，用来在本地多找反例。`BJM_EXHAUSTIVE=1` 把穷举的规模各加一个节点。
 - 把旧 bug 放回代码看测试能不能抓到：`python3 -B tools/mutation_replay.py`。它在临时目录里改代码，不动工作区；默认按 CPU 数并行，`--jobs 1` 逐个跑。开跑前先核对每条补丁都还对得上当前代码，对不上的一次列全。
-- 性能基线：`python3 -B benchmarks/baseline.py --out 结果.json`，测吞吐、P99、内存峰值、工作量计数和代码规模；`--root` 换一份代码，`--compare` 比较两次结果，`--growth` 看规模翻倍时用时怎么涨。约两分钟，机器要空闲。精简和提速之前的数据在 `benchmarks/results/phase2.json`；同一份代码测两次，各场景吞吐相差不超过 5%，计数完全相同。
+- 性能基线：`python3 -B benchmarks/baseline.py --out 结果.json`，测吞吐、P99、内存峰值、工作量计数和代码规模；`--root` 换一份代码，`--compare` 比较两次结果，`--growth` 看规模翻倍时用时怎么涨。约两分钟，机器要空闲。精简和提速之前的数据在 `benchmarks/results/phase2.json`，精简之后的在 `phase3.json`。计数每次都相同；用时会随机器漂移，隔一小时测同一份代码能差 10% 到 15%，所以两份文件只用来比计数、代码规模和成倍的变化。
+- 比较两份代码的速度：`python3 -B benchmarks/paired.py 旧代码目录`，两份交替着测，给出比值的区间。机器吵的时候，旧代码和它自己的副本比，`own_history` 也显示过 0.88 倍；先做这种对照，比它小的差别不算数。
 - 计时算不算数：`python3 -B benchmarks/contract.py --self-test`。`baseline.py` 每次先查这 12 条承诺（同步落盘、启动前先存 `RUNNING`、指纹齐全、并发上限、记住退回、花费精确等），有一条不成立就不出数字；`--self-test` 把引擎改坏 13 种，核对每种都被认出来。
 - 性能：`python3 -B benchmarks/bench_engine.py`，加 `--engine 某个/engine.py` 可以测别的版本，加 `--chain N` 测 N 个节点的链。
 

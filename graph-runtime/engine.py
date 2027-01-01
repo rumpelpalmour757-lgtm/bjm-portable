@@ -26,17 +26,12 @@ SQLITE_MAX_INTEGER = (1 << 63) - 1
 
 
 def _positive_number(value, label):
-    if type(value) not in (int, float):
+    if type(value) not in (int, float) or not 0 < float(value) < math.inf:
         raise ValueError(f"{label} must be a positive number")
-    numeric = float(value)
-    if not math.isfinite(numeric) or numeric <= 0:
-        raise ValueError(f"{label} must be a positive number")
-    return numeric
+    return float(value)
 
 
-def _optional_label(value, field):
-    if value is None:
-        return None
+def _nonempty_text(value, field):
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{field} must be a nonempty string")
     return value.strip()
@@ -83,13 +78,9 @@ def _shown_cost(total):
     return min(float(total), sys.float_info.max)
 
 
-def _node_cost_usd(raw_output):
-    data = _decode(raw_output)
-    if isinstance(data, dict):
-        cost = _valid_cost(data.get("cost_usd"))
-        if cost is not None:
-            return cost
-    return 0.0
+def _output_cost(output):
+    """The cost a decoded output reports, else None."""
+    return _valid_cost(output.get("cost_usd")) if isinstance(output, dict) else None
 
 
 def _cost_details(reported, estimate):
@@ -102,21 +93,13 @@ def _cost_details(reported, estimate):
 
 
 def _accepts_cancel_event(handler):
-    if handler is None:
-        return False
     try:
         sig = inspect.signature(handler)
     except (TypeError, ValueError):
         return False
-    for param in sig.parameters.values():
-        if param.kind == inspect.Parameter.VAR_KEYWORD:
-            return True
-        if param.name == "cancel_event" and param.kind in (
-            inspect.Parameter.POSITIONAL_OR_KEYWORD,
-            inspect.Parameter.KEYWORD_ONLY,
-        ):
-            return True
-    return False
+    named = (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    return any(param.kind == inspect.Parameter.VAR_KEYWORD or (param.name == "cancel_event" and param.kind in named)
+               for param in sig.parameters.values())
 
 
 def _is_input_rejected(exc):
@@ -454,19 +437,11 @@ class Engine:
             if type(limit) is not int or not 1 <= limit <= SQLITE_MAX_INTEGER:
                 raise ValueError("limit must be a positive SQLite integer")
 
-        query = "SELECT * FROM events WHERE run_id = ?"
-        parameters = [run_id]
-        if after is not None:
-            query += " AND id > ?"
-            parameters.append(after)
-        query += " ORDER BY id"
-        if limit is not None:
-            query += " LIMIT ?"
-            parameters.append(limit)
-
         with self._connect() as db:
             self._run_info(db, run_id)
-            rows = db.execute(query, parameters)
+            # Event IDs start at 1, and SQLite reads a negative LIMIT as no limit.
+            rows = db.execute("SELECT * FROM events WHERE run_id = ? AND id > ifnull(?, 0) "
+                              "ORDER BY id LIMIT ifnull(?, -1)", (run_id, after, limit))
             return [dict(row, details=_decode(row["details"])) for row in rows]
 
     def _recover(self, db, run_id, nodes, estimates, skip=()):
@@ -500,17 +475,15 @@ class Engine:
                     charges[(row["node_id"], details["attempt"])] = cost
         for node_id, row in self._nodes(db, run_id).items():
             if row["status"] == "SUCCEEDED" and (node_id, row["attempt"]) not in charges:
-                charges[(node_id, row["attempt"])] = _node_cost_usd(row["output"])
+                charges[(node_id, row["attempt"])] = _output_cost(_decode(row["output"])) or 0.0
         return _total_cost(charges.values())
 
-    def _record_future_outcome(self, db, run_id, future, node_id, attempt, spec, interrupted, estimate,
-                               mirror=None):
-        """Store one finished attempt and return the cost charged for it; mirror, if given, follows.
+    def _record_future_outcome(self, db, run_id, future, node_id, attempt, spec, interrupted, estimate, mirror):
+        """Store one finished attempt and return the cost charged for it; mirror, the node's row, follows.
 
         Whatever the handler returned or raised is the outcome of this node alone. An error let through
         here would end the whole run and leave every started node RUNNING.
         """
-        mirror = {} if mirror is None else mirror
         try:
             # exception() hands over what the handler raised, sys.exit() and KeyboardInterrupt included;
             # result() would raise those two here, as if the run itself had been told to stop.
@@ -520,24 +493,22 @@ class Engine:
                 output.encode("utf-8")
         except Exception as unusable:
             exc = unusable
-        if exc is not None:
+        if exc is None:
+            state, error, fields = "SUCCEEDED", {}, {"output": output}
+            data = _decode(output)
+            cost = _cost_details(_output_cost(data), estimate)
+        else:
             # After a run timeout or an interrupt, retry_on_interrupt decides whether the node may be
             # edited and rerun (FAILED) or must wait for the operator (UNCERTAIN), as it does in _recover.
             safe = _can_retry_interrupted(spec) if interrupted else spec["retry_safe"]
             state = "REJECTED" if _is_input_rejected(exc) else ("FAILED" if safe else "UNCERTAIN")
             # Adapters write InputRejected messages themselves, so they are kept to say what to fix.
-            error = _error_text(exc, state == "REJECTED")
+            error = fields = {"error": _error_text(exc, state == "REJECTED")}
             # InputRejected promises no external effect, so no estimate is charged for it.
             cost = _cost_details(_raised_cost(exc), None if state == "REJECTED" else estimate)
-            self._update(db, run_id, node_id, status=state, error=error)
-            mirror.update(status=state, error=error)
-            self._event(db, run_id, node_id, state, attempt=attempt, error=error, **cost)
-            return cost.get("cost_usd", 0.0)
-        data = _decode(output)
-        cost = _cost_details(_valid_cost(data.get("cost_usd")) if isinstance(data, dict) else None, estimate)
-        self._update(db, run_id, node_id, status="SUCCEEDED", output=output)
-        mirror.update(status="SUCCEEDED", output=output)
-        self._event(db, run_id, node_id, "SUCCEEDED", attempt=attempt, **cost)
+        self._update(db, run_id, node_id, status=state, **fields)
+        mirror.update(status=state, **fields)
+        self._event(db, run_id, node_id, state, attempt=attempt, **error, **cost)
         return cost.get("cost_usd", 0.0)
 
     def _settle_interrupted(self, db, run_id, futures, estimates, keep_waiting):
@@ -551,7 +522,7 @@ class Engine:
                 if row["status"] == "RUNNING" and row["attempt"] == attempt:
                     self._record_future_outcome(
                         db, run_id, future, node_id, attempt, spec, True,
-                        estimates.get(_operation(spec)))
+                        estimates.get(_operation(spec)), row)
                     db.commit()
                 del futures[future]
             if not keep_waiting and not finished:
@@ -814,8 +785,6 @@ class Engine:
                             in_flight[group] -= 1
                         if nodes[node_id]["status"] == "SUCCEEDED":
                             succeeded(node_id)
-                    if (timed_out() or effective_cancel.is_set()) and not futures:
-                        break
             except KeyboardInterrupt:
                 effective_cancel.set()
                 # Leaving the pool waits for every started handler anyway, so wait here and keep
@@ -848,7 +817,7 @@ class Engine:
             if row["status"] != "UNCERTAIN":
                 raise ValueError("resolve requires an uncertain node with an externally verified result")
             self._update(db, run_id, node_id, status="SUCCEEDED", output=encoded, error=None)
-            cost = _cost_details(_valid_cost(output.get("cost_usd")) if isinstance(output, dict) else None, None)
+            cost = _cost_details(_output_cost(output), None)
             self._event(db, run_id, node_id, "RESOLVED", attempt=row["attempt"], **cost)
         return self.status(run_id)
 
@@ -859,9 +828,9 @@ class Engine:
         return self._decide_approval(run_id, node_id, token, approved=False, reason=reason, reviewer=reviewer)
 
     def _decide_approval(self, run_id, node_id, token, *, approved, reviewer=None, note=None, reason=None):
-        reviewer = _optional_label(reviewer, "reviewer")
-        note = _optional_label(note, "note")
-        reason = _optional_label(reason, "reason")
+        remarks = {field: _nonempty_text(value, field)
+                   for field, value in (("reviewer", reviewer), ("note", note), ("reason", reason))
+                   if value is not None}
         with self._write() as db:
             version = self._run_info(db, run_id)["version"]
             nodes = self._nodes(db, run_id)
@@ -882,34 +851,21 @@ class Engine:
                     or row["fingerprint"] != self._fingerprint(run_id, version, row, spec, nodes)):
                 raise ValueError("stale or invalid approval token")
             content = self._approval_content(spec, nodes)
+            details = {"fingerprint": row["fingerprint"], **remarks}
             if approved:
                 # run issues no token for rejected content, but an older version may have issued this one.
                 rejected_at = self._rejected_revision(db, run_id, node_id, content)
                 if rejected_at is not None:
                     raise ValueError(f"{node_id}: the same content was rejected at revision {rejected_at}; "
                                      "revise what it approves, then run again for a new token")
-                payload = {"approved": True, "fingerprint": row["fingerprint"]}
-                if reviewer is not None:
-                    payload["reviewer"] = reviewer
-                if note is not None:
-                    payload["note"] = note
-                output = _json(payload)
+                output = _json({"approved": True, **details})
                 self._update(db, run_id, node_id, status="SUCCEEDED", token=None, output=output)
-                details = {"fingerprint": row["fingerprint"]}
-                if reviewer is not None:
-                    details["reviewer"] = reviewer
-                if note is not None:
-                    details["note"] = note
                 self._event(db, run_id, node_id, "APPROVED", **details)
             else:
-                error = "ApprovalRejected" if reason is None else f"ApprovalRejected: {reason}"
+                error = f"ApprovalRejected: {remarks['reason']}" if "reason" in remarks else "ApprovalRejected"
                 self._update(db, run_id, node_id, status="REJECTED", token=None, output=None, error=error)
-                details = {"fingerprint": row["fingerprint"], "revision": row["revision"], "content_sha256": content}
-                if reviewer is not None:
-                    details["reviewer"] = reviewer
-                if reason is not None:
-                    details["reason"] = reason
-                self._event(db, run_id, node_id, "APPROVAL_REJECTED", **details)
+                self._event(db, run_id, node_id, "APPROVAL_REJECTED", revision=row["revision"],
+                            content_sha256=content, **details)
         return self.status(run_id)
 
     def edit(self, run_id, node_id, inputs):
@@ -947,8 +903,10 @@ class Engine:
                     revision = nodes[name]["revision"] + 1
                     # The output is about to be cleared. A database written before attempt costs were
                     # logged holds the cost only there, so the event carries it on.
-                    cost = _node_cost_usd(nodes[name]["output"]) if nodes[name]["status"] == "SUCCEEDED" else 0.0
-                    spent = {"attempt": nodes[name]["attempt"], **_cost_details(cost, None)} if cost > 0 else {}
+                    cost = None
+                    if nodes[name]["status"] == "SUCCEEDED":
+                        cost = _output_cost(_decode(nodes[name]["output"]))
+                    spent = {"attempt": nodes[name]["attempt"], **_cost_details(cost, None)} if cost else {}
                     self._update(db, run_id, name, status="PENDING", revision=revision, token=None,
                                  output=None, fingerprint=None, error=None)
                     self._event(db, run_id, name, "INVALIDATED", changed_node=node_id, revision=revision, **spent)

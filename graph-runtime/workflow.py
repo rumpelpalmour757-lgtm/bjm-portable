@@ -122,7 +122,6 @@ def parser_for_cli():
 
 def check_review_nodes(nodes, remedy):
     """Stop before any branch runs when a review node's own declaration is unusable."""
-    reviews = []
     for node in nodes:
         if node["kind"] != "task":
             continue
@@ -130,14 +129,12 @@ def check_review_nodes(nodes, remedy):
         adapter = get_reviewer(operation)
         if adapter is None:
             continue
-        reviews.append(node)
         problem = adapter["problem"](node)
         if problem is not None:
             if operation == OPERATION:
                 raise ValueError(f"{node['id']}: Claude review {problem}; {remedy}")
             prefix = "" if problem.startswith(f"{node['id']}:") else f"{node['id']}: "
             raise ValueError(f"{prefix}{problem}; {remedy}")
-    return reviews
 
 
 def _resolve_cli_executable(binary_name, label):
@@ -153,25 +150,17 @@ def _resolve_cli_executable(binary_name, label):
 
 def _invoke_reviewer(runner, executable, node, dependencies, cancel_event):
     try:
-        params = inspect.signature(runner).parameters
-        accepts_cancel = "cancel_event" in params or any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-        )
-        positional_count = sum(
-            1 for p in params.values()
-            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-            and p.name != "cancel_event"
-        )
+        params = inspect.signature(runner).parameters.values()
     except (TypeError, ValueError):
-        accepts_cancel = False
-        positional_count = 3
-    if positional_count == 2:
-        if accepts_cancel:
-            return runner(node, dependencies, cancel_event=cancel_event)
-        return runner(node, dependencies)
-    if accepts_cancel:
-        return runner(executable, node, dependencies, cancel_event=cancel_event)
-    return runner(executable, node, dependencies)
+        params = ()  # a signature that cannot be read gets the three documented arguments
+    positional = [p for p in params
+                  if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                  and p.name != "cancel_event"]
+    arguments = (node, dependencies) if len(positional) == 2 else (executable, node, dependencies)
+    options = {}
+    if any(p.name == "cancel_event" or p.kind == inspect.Parameter.VAR_KEYWORD for p in params):
+        options["cancel_event"] = cancel_event
+    return runner(*arguments, **options)
 
 
 def run_tasks(engine, args, *, claude_command=None, codex_command=None, cancel_event=None):
@@ -310,7 +299,7 @@ def main():
     except (KeyError, OSError, RuntimeError, ValueError, sqlite3.Error) as error:
         parser.exit(2, f"workflow: {error}\n")
     finally:
-        if on_main and previous_sigterm is not None:
+        if previous_sigterm is not None:
             signal.signal(signal.SIGTERM, previous_sigterm)
     print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
 

@@ -90,8 +90,7 @@ def read_inputs(brief_path, baseline_path, candidate_path, identity_markers):
     paths = {"brief": brief_path, "baseline": baseline_path, "candidate": candidate_path}
     texts = {role: read_text(role, path) for role, path in paths.items()}
     markers = set()
-    for value in (*identity_markers, *(str(path) for path in (baseline_path, candidate_path)),
-                  *(path.name for path in (baseline_path, candidate_path))):
+    for value in (*identity_markers, str(baseline_path), str(candidate_path), baseline_path.name, candidate_path.name):
         markers.update(marker_forms(value))
     for role, value in texts.items():
         if not drop_format_characters(value).strip():

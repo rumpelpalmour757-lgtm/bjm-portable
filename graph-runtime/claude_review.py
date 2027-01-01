@@ -9,17 +9,17 @@ from tempfile import TemporaryDirectory
 from engine import InputRejected, _valid_cost
 from reviewers import (
     DEFAULT_TIMEOUT_SECONDS,
-    FINDING_FIELDS,
     ROLE,
     SCHEMA,
     ReviewLaunchError,
     ReviewProcessError,
     ReviewReportError,
     cross_model_problem,
-    grounded as _grounded,
+    extract_candidate_text,
     normalize_executable,
     register_reviewer,
     run_subprocess_cancellable,
+    validate_findings,
     validate_timeout,
 )
 
@@ -50,11 +50,10 @@ def node_problem(node):
         return "requires a nonempty focus"
     if not isinstance(model, str) or MODEL.fullmatch(model) is None:
         return "requires a Claude model alias or ID"
-    if "timeout_seconds" in inputs and inputs["timeout_seconds"] is not None:
-        try:
-            validate_timeout(inputs["timeout_seconds"], label="timeout_seconds")
-        except ValueError as error:
-            return f"requires {error}"
+    try:
+        validate_timeout(inputs.get("timeout_seconds"))
+    except ValueError as error:
+        return f"requires {error}"
     return cross_model_problem(inputs, model)
 
 
@@ -95,11 +94,10 @@ def _parse_report_with_metrics(stdout, candidate):
     findings = structured.get("findings")
     if structured.keys() != {"findings"} or not isinstance(findings, list):
         raise ClaudeReportError("Claude Code result lacks a findings list")
-    for finding in findings:
-        if (not isinstance(finding, dict) or finding.keys() != set(FINDING_FIELDS)
-                or any(not isinstance(finding[field], str) or not finding[field].strip() for field in FINDING_FIELDS)
-                or not _grounded(finding["quote"], candidate)):
-            raise ClaudeReportError("every finding must contain an exact quotation, issue, and suggestion")
+    try:
+        validate_findings(findings, candidate)
+    except ReviewReportError as error:
+        raise ClaudeReportError("every finding must contain an exact quotation, issue, and suggestion") from error
     return session_id, findings, _reported_models(result), _extract_metrics(result)
 
 
@@ -112,21 +110,13 @@ def _envelope_cost(stdout):
     return _extract_metrics(result).get("cost_usd") if isinstance(result, dict) else None
 
 
-def _parse_report(stdout, candidate):
-    session_id, findings, models, _ = _parse_report_with_metrics(stdout, candidate)
-    return session_id, findings, models
-
-
 def review(executable, node, dependencies, *, cancel_event=None):
     problem = node_problem(node)
     if problem is not None:
         raise InputRejected(f"Claude review {problem}")
-    dependency = next(iter(dependencies.values()))
-    candidate = dependency.get("text") if isinstance(dependency, dict) else None
+    candidate = extract_candidate_text(node, dependencies, label="Claude review")
     focus, model = node["inputs"]["focus"], node["inputs"]["model"]
     timeout = validate_timeout(node["inputs"].get("timeout_seconds"), default=DEFAULT_TIMEOUT_SECONDS)
-    if not isinstance(candidate, str) or not candidate.strip():
-        raise InputRejected("Claude review requires nonempty candidate text")
     try:
         prompt_text = json.dumps({"focus": focus, "candidate": candidate}, ensure_ascii=False)
         prompt = prompt_text.encode("utf-8")

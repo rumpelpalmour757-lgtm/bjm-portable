@@ -10,8 +10,6 @@ import sys
 from pathlib import Path
 
 
-INTENTS = ("format", "explain", "review", "repair", "revise", "create",
-           "research", "maintain", "publish")
 METHODS = {
     "format": ("preserve-content", ("content-preserved", "format-matches-request")),
     "explain": ("explain-with-evidence", ("answer-supported", "scope-respected")),
@@ -23,6 +21,7 @@ METHODS = {
     "maintain": ("compare-with-baseline", ("baseline-fixed", "differences-supported")),
     "publish": ("verify-before-delivery", ("artifact-ready", "delivery-target-confirmed")),
 }
+INTENTS = tuple(METHODS)
 DOMAIN_CHECKS = {
     "software": {
         "explain": ("failure-condition-verified",),
@@ -119,7 +118,7 @@ def _nonnegative(value, field):
 
 
 def _check_outcome(check, receipt, versions):
-    if not receipt or not _text(receipt.get("reference")):
+    if not _text(receipt.get("reference")):
         return "UNTESTED"
     bound_versions = _mapping(receipt.get("versions", {}), "evidence versions")
     dependencies = check["depends_on"]
@@ -298,8 +297,6 @@ def _read_json(path):
 
 
 def _utf8_stdio():
-    import sys
-
     for stream, error_mode in ((sys.stdout, "strict"), (sys.stderr, "replace")):
         if stream is not None and hasattr(stream, "reconfigure"):
             try:
