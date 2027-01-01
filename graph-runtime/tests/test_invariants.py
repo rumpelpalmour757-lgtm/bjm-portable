@@ -293,6 +293,23 @@ def shuffled(rng, value):
     return value
 
 
+class NodeLookupInvariants(unittest.TestCase):
+    def test_only_the_exact_id_names_a_node(self):
+        """SQLite would take the number 2 for "2"; a lone surrogate cannot even be looked up."""
+        with Workspace() as workspace:
+            engine = workspace.engine()
+            engine.init("r", {"version": "1", "nodes": [{"id": "2", "kind": "approval"}, {"id": "?"}]})
+            token = engine.run("r", lambda _node, _inputs: {})["nodes"]["2"]["token"]
+            before = engine.status("r"), engine.events("r")
+            for name in (2, 2.0, True, None, 2 ** 70, "02", "2 ", "\udcff", ["2"]):
+                for call in (lambda: engine.approve("r", name, token), lambda: engine.reject("r", name, token),
+                             lambda: engine.retry("r", name), lambda: engine.resolve("r", name, {}),
+                             lambda: engine.edit("r", name, {"new": 1})):
+                    with self.assertRaisesRegex(ValueError, "unknown node"):
+                        call()
+            self.assertEqual((engine.status("r"), engine.events("r")), before)
+
+
 class EncodingInvariants(unittest.TestCase):
     def test_canonical_json_ignores_key_order_and_round_trips(self):
         """I8: fingerprints and approval digests hash _json, so it must not depend on key order and must

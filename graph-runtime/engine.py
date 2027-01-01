@@ -148,6 +148,19 @@ def _decode(value):
     return json.loads(value) if value is not None else None
 
 
+def _own_copy(shared, dep, encoded):
+    """A decoded output that the handler may change.
+
+    An object of plain values is decoded once into shared and copied from there, so a long text is not
+    parsed again, nor held again, for each task that reads it. Anything nested is decoded anew.
+    """
+    value = shared[dep] if dep in shared else _decode(encoded)
+    if type(value) is dict and not any(isinstance(item, (dict, list)) for item in value.values()):
+        shared[dep] = value
+        return dict(value)
+    return value
+
+
 def _approval_token():
     """Return a random approval token that a command line cannot mistake for an option."""
     return "bjm_" + secrets.token_urlsafe(24)
@@ -337,18 +350,27 @@ class Engine:
                    (*fields.values(), run_id, node_id))
 
     @staticmethod
-    def _node(nodes, node_id):
-        if node_id not in nodes:
+    def _node(db, run_id, node_id):
+        # SQLite would take the number 2 for the ID "2", and cannot be asked for a lone surrogate at all.
+        name = str(node_id).encode("utf-8", "replace").decode("utf-8")
+        row = db.execute("SELECT * FROM nodes WHERE run_id = ? AND id = ?", (run_id, name)).fetchone()
+        if row is None or row["id"] != node_id:
             raise ValueError(f"unknown node: {node_id}")
-        return nodes[node_id]
+        return dict(row)
 
     @staticmethod
-    def _fingerprint(run_id, version, row, spec, nodes):
-        payload = {
-            "run": run_id, "version": version, "node": spec, "revision": row["revision"],
-            "deps": {dep: [nodes[dep]["fingerprint"], nodes[dep]["output"]] for dep in spec["deps"]},
-        }
-        return hashlib.sha256(_json(payload).encode()).hexdigest()
+    def _hashed_deps(deps, nodes):
+        """The start of a fingerprint, which tasks with the same dependencies share."""
+        payload = {"deps": {dep: [nodes[dep]["fingerprint"], nodes[dep]["output"]] for dep in deps}}
+        return hashlib.sha256(_json(payload)[:-1].encode())
+
+    @staticmethod
+    def _fingerprint(run_id, version, row, spec, hashed_deps):
+        """SHA-256 of one JSON object with sorted keys: deps, already hashed, then the members below."""
+        digest = hashed_deps.copy()
+        rest = {"node": spec, "revision": row["revision"], "run": run_id, "version": version}
+        digest.update(b"," + _json(rest)[1:].encode())
+        return digest.hexdigest()
 
     @staticmethod
     def _approval_content(spec, nodes):
@@ -361,15 +383,16 @@ class Engine:
         return hashlib.sha256(_json(payload).encode()).hexdigest()
 
     @staticmethod
-    def _rejected_revision(db, run_id, node_id, content):
-        """Return the revision at which a reviewer rejected this exact content, or None."""
-        rows = db.execute("SELECT details FROM events WHERE run_id = ? AND node_id = ? AND event = ? ORDER BY id",
-                          (run_id, node_id, "APPROVAL_REJECTED"))
+    def _rejections(db, run_id, node_id=None):
+        """{(node ID, content digest): revision} of what reviewers rejected, each at its first rejection."""
+        rejections = {}
+        rows = db.execute("SELECT node_id, details FROM events WHERE run_id = ? AND event = ? "
+                          "AND node_id = ifnull(?, node_id) ORDER BY id", (run_id, "APPROVAL_REJECTED", node_id))
         for row in rows:
             details = _decode(row["details"])
-            if isinstance(details, dict) and details.get("content_sha256") == content:
-                return details.get("revision")
-        return None
+            if isinstance(details, dict) and isinstance(details.get("content_sha256"), str):
+                rejections.setdefault((row["node_id"], details["content_sha256"]), details.get("revision"))
+        return rejections
 
     @staticmethod
     def _queued(nodes):
@@ -419,12 +442,12 @@ class Engine:
         with self._connect() as db:
             db.execute("BEGIN")
             version = self._run_info(db, run_id)["version"]
-            rows = self._nodes(db, run_id)
+            rows = db.execute("SELECT id, status, attempt, revision, token, fingerprint, error, output "
+                              "FROM nodes WHERE run_id = ? ORDER BY rowid", (run_id,)).fetchall()
         nodes = {}
-        for name, row in rows.items():
-            node = {key: row[key] for key in ("status", "attempt", "revision", "token", "fingerprint", "error")}
-            node["output"] = _decode(row["output"])
-            nodes[name] = node
+        for row in rows:
+            node = dict(row, output=_decode(row["output"]))
+            nodes[node.pop("id")] = node
         return {"run_id": run_id, "graph_version": version, "nodes": nodes}
 
     def events(self, run_id, *, after=None, limit=None):
@@ -465,8 +488,9 @@ class Engine:
         counting the cost_usd stored in a succeeded node's output.
         """
         charges = {}
-        rows = db.execute("SELECT node_id, details FROM events WHERE run_id = ? AND node_id IS NOT NULL ORDER BY id",
-                          (run_id,))
+        # _json writes the key exactly so, which lets SQLite pass over the events without a cost.
+        rows = db.execute("SELECT node_id, details FROM events WHERE run_id = ? AND node_id IS NOT NULL "
+                          "AND instr(details, '\"cost_usd\"') ORDER BY id", (run_id,))
         for row in rows:
             details = _decode(row["details"])
             if isinstance(details, dict) and type(details.get("attempt")) is int:
@@ -518,7 +542,7 @@ class Engine:
             finished, _ = wait(futures, timeout=0.5 if keep_waiting else 0, return_when=FIRST_COMPLETED)
             for future in finished:
                 node_id, attempt, spec, _ = futures[future]
-                row = self._nodes(db, run_id)[node_id]
+                row = self._node(db, run_id, node_id)
                 if row["status"] == "RUNNING" and row["attempt"] == attempt:
                     self._record_future_outcome(
                         db, run_id, future, node_id, attempt, spec, True,
@@ -596,12 +620,26 @@ class Engine:
                 for dep in spec["deps"]:
                     children[dep].append(name)
                 waiting[name] = sum(nodes[dep]["status"] != "SUCCEEDED" for dep in spec["deps"])
-            ready = {"task": [], "approval": []}
+            approvals = []
+            # One queue per limited operation and one for all other tasks (None), so that a full
+            # operation is passed over as a whole instead of task by task.
+            queues = {None: [], **{name: [] for name in limits}}
+
+            def group_of(spec):
+                group = _operation(spec)
+                return group if group in limits else None
+
+            def enqueue(node_id):
+                spec = specs[node_id]
+                bisect.insort(approvals if spec["kind"] == "approval" else queues[group_of(spec)], order[node_id])
+
             for name, row in nodes.items():
                 if row["status"] == "PENDING" and not waiting[name]:
-                    ready[specs[name]["kind"]].append(order[name])
+                    enqueue(name)
+            rejections = self._rejections(db, run_id)
+            upstream = (None, None, None)  # the last dependencies used, their hash, their reusable outputs
             futures = {}
-            in_flight = dict.fromkeys(limits, 0)
+            in_flight = dict.fromkeys(queues, 0)
             budget_logged = False
             timeout_logged = False
 
@@ -644,9 +682,8 @@ class Engine:
                 while submit:
                     if timed_out():
                         for node_id, _attempt, _spec, group, _inputs, _fingerprint in submit:
-                            bisect.insort(ready["task"], order[node_id])
-                            if group is not None:
-                                in_flight[group] -= 1
+                            enqueue(node_id)
+                            in_flight[group] -= 1
                         submit.clear()
                         return False
                     node_id, attempt, spec, group, inputs, fingerprint = submit.pop(0)
@@ -663,88 +700,69 @@ class Engine:
                 return True
 
             def scan(submit):
-                tasks, approvals = ready["task"], sorted(ready["approval"])
-                ready["approval"] = []
-                position = 0
-                # Once every worker is busy or the budget is spent, no further task starts in this
-                # pass, so the rest are not visited one by one. A full scan would only have checked the
-                # deadline at each of them; here one check stands for all that lie between two approvals.
-                blocked = False
-                passed = 0  # once blocked: how many of the tasks a full scan would have come past
-                for number, index in enumerate(approvals):
-                    while position < len(tasks) and tasks[position] < index:
-                        if blocked:
-                            before = bisect.bisect_left(tasks, index)
-                            if before > passed and timed_out():
-                                launch(submit)
-                                ready["approval"].extend(approvals[number:])
-                                return
-                            passed = before
-                            break
-                        outcome = start_task(position, submit)
-                        if outcome == "halt":
-                            ready["approval"].extend(approvals[number:])
-                            return
-                        if outcome == "blocked":
-                            blocked = True
-                            passed = position + 1
-                        elif outcome == "skipped":
-                            position += 1
-                    # Tasks before this approval start before it is prepared, as in a full scan.
-                    if not launch(submit):
-                        ready["approval"].extend(approvals[number:])
-                        return
-                    ask_for_approval(names[index])
-                while position < len(tasks):
-                    if blocked:
-                        if len(tasks) > passed:
-                            timed_out()
-                        return
-                    outcome = start_task(position, submit)
-                    if outcome == "halt":
-                        return
-                    if outcome == "blocked":
-                        blocked = True
-                        passed = position + 1
-                    elif outcome == "skipped":
-                        position += 1
+                """Visit the ready nodes in database order; position is where the unvisited ones begin.
 
-            def start_task(position, submit):
+                Once every worker is busy or the budget is spent, no further task starts in this pass.
+                One look at the deadline then stands for all tasks up to the next approval, and likewise
+                for those whose operation is at its limit.
+                """
                 nonlocal budget_logged
-                if timed_out():
-                    return "halt"
-                if max_cost_usd is not None and cumulative_cost >= cost_limit:
-                    if not budget_logged:
-                        self._event(db, run_id, None, "BUDGET_REACHED",
-                                    cost_usd=round(_shown_cost(cumulative_cost), 6), max_cost_usd=max_cost_usd)
-                        db.commit()
-                        budget_logged = True
-                    return "blocked"
-                if len(futures) + len(submit) >= workers:
-                    return "blocked"
-                node_id = names[ready["task"][position]]
-                spec = specs[node_id]
-                group = _operation(spec)
-                if group in limits:
-                    if in_flight[group] >= limits[group]:
-                        return "skipped"
-                else:
-                    group = None
-                row = nodes[node_id]
-                fingerprint = self._fingerprint(run_id, version, row, spec, nodes)
-                del ready["task"][position]
-                inputs = {dep: _decode(nodes[dep]["output"]) for dep in spec["deps"]}
-                # Picked only: launch() writes the RUNNING mark when it starts the handler.
-                submit.append((node_id, row["attempt"] + 1, spec, group, inputs, fingerprint))
-                if group is not None:
-                    in_flight[group] += 1
-                return "started"
+                position, blocked = 0, False
+                while True:
+                    boundary = approvals[0] if approvals else len(names)
+                    while True:
+                        heads = []
+                        for group, queue in queues.items():
+                            first = bisect.bisect_left(queue, position)
+                            if first < len(queue) and queue[first] < boundary:
+                                heads.append((queue[first], group))
+                        if not heads:
+                            break
+                        if timed_out():
+                            return
+                        if max_cost_usd is not None and cumulative_cost >= cost_limit:
+                            if not budget_logged:
+                                self._event(db, run_id, None, "BUDGET_REACHED",
+                                            cost_usd=round(_shown_cost(cumulative_cost), 6), max_cost_usd=max_cost_usd)
+                                db.commit()
+                                budget_logged = True
+                            blocked = True
+                        blocked = blocked or len(futures) + len(submit) >= workers
+                        free = [] if blocked else [
+                            head for head in heads if head[1] is None or in_flight[head[1]] < limits[head[1]]]
+                        if free:
+                            position, group = min(free, key=lambda head: head[0])
+                            submit.append(pick(names[position], group))
+                        else:
+                            position = boundary
+                    # Tasks before this approval start before it is prepared, as in a full scan.
+                    if not approvals or not launch(submit):
+                        return
+                    ask_for_approval(names[approvals.pop(0)])
+
+            def upstream_of(spec):
+                """Hash and decode dependencies once for neighbouring tasks that share them."""
+                nonlocal upstream
+                if upstream[0] != spec["deps"]:
+                    upstream = (spec["deps"], self._hashed_deps(spec["deps"], nodes), {})
+                return upstream[1:]
+
+            def pick(node_id, group):
+                """Take one task off its queue; launch() writes the RUNNING mark when it starts the handler."""
+                spec, row = specs[node_id], nodes[node_id]
+                hashed_deps, outputs = upstream_of(spec)
+                fingerprint = self._fingerprint(run_id, version, row, spec, hashed_deps)
+                inputs = {dep: _own_copy(outputs, dep, nodes[dep]["output"]) for dep in spec["deps"]}
+                queue = queues[group]
+                del queue[bisect.bisect_left(queue, order[node_id])]
+                in_flight[group] += 1
+                return node_id, row["attempt"] + 1, spec, group, inputs, fingerprint
 
             def ask_for_approval(node_id):
                 spec, row = specs[node_id], nodes[node_id]
-                fingerprint = self._fingerprint(run_id, version, row, spec, nodes)
+                fingerprint = self._fingerprint(run_id, version, row, spec, upstream_of(spec)[0])
                 content = self._approval_content(spec, nodes)
-                rejected_at = self._rejected_revision(db, run_id, node_id, content)
+                rejected_at = rejections.get((node_id, content))
                 if rejected_at is not None:
                     # A reviewer already turned this exact content down; do not ask again.
                     error = f"ApprovalRejected: the same content was rejected at revision {rejected_at}"
@@ -760,7 +778,7 @@ class Engine:
                 for child in children[node_id]:
                     waiting[child] -= 1
                     if not waiting[child] and nodes[child]["status"] == "PENDING":
-                        bisect.insort(ready[specs[child]["kind"]], order[child])
+                        enqueue(child)
 
             try:
                 while True:
@@ -781,8 +799,7 @@ class Engine:
                             estimates.get(_operation(spec)), nodes[node_id])))
                         db.commit()
                         del futures[future]
-                        if group is not None:
-                            in_flight[group] -= 1
+                        in_flight[group] -= 1
                         if nodes[node_id]["status"] == "SUCCEEDED":
                             succeeded(node_id)
             except KeyboardInterrupt:
@@ -802,7 +819,7 @@ class Engine:
 
     def retry(self, run_id, node_id):
         with self._write() as db:
-            row = self._node(self._nodes(db, run_id), node_id)
+            row = self._node(db, run_id, node_id)
             # A retry-safe node is UNCERTAIN only after an interruption with retry_on_interrupt false.
             if row["status"] not in ("FAILED", "UNCERTAIN") or not _decode(row["spec"])["retry_safe"]:
                 raise ValueError("retry requires a failed or interrupted retry-safe node")
@@ -813,7 +830,7 @@ class Engine:
     def resolve(self, run_id, node_id, output):
         encoded = _json(output)
         with self._write() as db:
-            row = self._node(self._nodes(db, run_id), node_id)
+            row = self._node(db, run_id, node_id)
             if row["status"] != "UNCERTAIN":
                 raise ValueError("resolve requires an uncertain node with an externally verified result")
             self._update(db, run_id, node_id, status="SUCCEEDED", output=encoded, error=None)
@@ -833,9 +850,9 @@ class Engine:
                    if value is not None}
         with self._write() as db:
             version = self._run_info(db, run_id)["version"]
-            nodes = self._nodes(db, run_id)
-            row = self._node(nodes, node_id)
+            row = self._node(db, run_id, node_id)
             spec = _decode(row["spec"])
+            nodes = {dep: self._node(db, run_id, dep) for dep in spec["deps"]}
             # Name the state first, so an operator is not sent looking for a mistyped token.
             if spec["kind"] != "approval":
                 raise ValueError(f"{node_id} is not an approval node")
@@ -848,13 +865,14 @@ class Engine:
             if (not isinstance(row["token"], str) or not isinstance(token, str)
                     or not hmac.compare_digest(row["token"].encode(), token.encode())
                     or any(nodes[dep]["status"] != "SUCCEEDED" for dep in spec["deps"])
-                    or row["fingerprint"] != self._fingerprint(run_id, version, row, spec, nodes)):
+                    or row["fingerprint"] != self._fingerprint(
+                        run_id, version, row, spec, self._hashed_deps(spec["deps"], nodes))):
                 raise ValueError("stale or invalid approval token")
             content = self._approval_content(spec, nodes)
             details = {"fingerprint": row["fingerprint"], **remarks}
             if approved:
                 # run issues no token for rejected content, but an older version may have issued this one.
-                rejected_at = self._rejected_revision(db, run_id, node_id, content)
+                rejected_at = self._rejections(db, run_id, node_id).get((node_id, content))
                 if rejected_at is not None:
                     raise ValueError(f"{node_id}: the same content was rejected at revision {rejected_at}; "
                                      "revise what it approves, then run again for a new token")
@@ -872,8 +890,8 @@ class Engine:
         if not isinstance(inputs, dict):
             raise ValueError("inputs must be an object")
         with self._write() as db:
+            row = self._node(db, run_id, node_id)
             nodes = self._nodes(db, run_id)
-            row = self._node(nodes, node_id)
             spec = _decode(row["spec"])
             if _json(spec["inputs"]) != _json(inputs):
                 # Everything downstream of the edited node: a walk over the reversed dependency edges.

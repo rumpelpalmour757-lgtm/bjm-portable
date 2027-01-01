@@ -78,9 +78,23 @@ class Sample:
             db.set_progress_handler(lambda: counters.__setitem__("sqlite_steps", counters["sqlite_steps"] + VM_STEP), VM_STEP)
             return db
 
+        class CountedHash:
+            """A hash object that also counts what reaches it through update() and through its copies."""
+
+            def __init__(self, digest):
+                self.digest, self.hexdigest = digest, digest.hexdigest
+
+            def update(self, data):
+                counters["hashed_bytes"] += len(data)
+                self.digest.update(data)
+
+            def copy(self):
+                return CountedHash(self.digest.copy())
+
         def counted_sha256(data=b""):
-            counters["hashed_bytes"] += len(data)
-            return sha256(data)
+            digest = CountedHash(sha256())
+            digest.update(data)
+            return digest
         self.module.sqlite3 = type("sqlite3", (), {**vars(sqlite3), "connect": staticmethod(counted_connect)})
         self.module.hashlib = type("hashlib", (), {"sha256": staticmethod(counted_sha256)})
 
@@ -106,7 +120,8 @@ class Sample:
 
         def handler(node, inputs):
             self.entered.append(time.perf_counter())
-            received[node["id"]] = {name: value["text"] for name, value in inputs.items()}
+            # Compared here and let go: keeping the texts would count the benchmark's memory as the engine's.
+            received[node["id"]] = inputs == {dep: {"text": made[dep]} for dep in node["deps"]}
             return {"text": made[node["id"]]}
         state = self.timed(lambda: engine.run("r", handler, workers, **options), len(made), latency=False)
         self.latencies += [after - before for before, after in zip(self.entered, self.entered[1:])]
@@ -114,7 +129,7 @@ class Sample:
         for node in nodes:
             if node["id"] in made:
                 require(state["nodes"][node["id"]]["output"] == {"text": made[node["id"]]}, "a result is wrong")
-                require(received[node["id"]] == {dep: made[dep] for dep in node.get("deps", [])}, "an input is wrong")
+                require(received[node["id"]], "an input is wrong")
         with closing(sqlite3.connect(self.path)) as db:
             kept = db.execute("SELECT count(*), sum(status = 'SUCCEEDED') FROM nodes WHERE run_id = 'r' AND output IS NOT NULL").fetchone()
         require(kept == (len(made), len(made)), "results are missing from the database")

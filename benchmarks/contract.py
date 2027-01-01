@@ -138,7 +138,11 @@ def results_are_saved_at_once(module, path):
 
 def fingerprints_cover_everything(module, path):
     engine = module.Engine(path)
-    engine.init("r", chain(4))
+    graph = chain(4)
+    # After the edit of n1 its readers are ready together, next to each other, with lists that overlap.
+    graph["nodes"] += [{"id": "p", "retry_safe": True}, {"id": "q", "retry_safe": True},
+                       *({"id": f"m{i}", "deps": ["n1", other], "retry_safe": True} for i, other in enumerate("pqpq"))]
+    engine.init("r", graph)
     engine.run("r", lambda node, _inputs: {"o": node["id"]})
     engine.edit("r", "n1", {"i": "changed"})
     engine.run("r", lambda node, _inputs: {"o": node["id"]})
@@ -179,10 +183,13 @@ def handlers_get_their_own_copies(module, path):
         seen = json.dumps([node["inputs"], inputs])
         node["inputs"]["i"] = "spoilt"
         for value in inputs.values():
-            value["o"][0] = "spoilt"
-        return {"o": ["clean"], "seen": seen}
+            value["flat"] = "spoilt"
+            if "o" in value:
+                value["o"][0] = "spoilt"
+        return {"flat": "clean", "seen": seen} if node["id"] == "flat" else {"o": ["clean"], "seen": seen}
     engine = module.Engine(path)
-    nodes = [{"id": "a", "inputs": {"i": 0}}, *({"id": f"b{i}", "deps": ["a"], "inputs": {"i": i}} for i in range(4))]
+    nodes = [{"id": "a", "inputs": {"i": 0}}, {"id": "flat", "inputs": {"i": 0}},
+             *({"id": f"b{i}", "deps": ["a", "flat"], "inputs": {"i": i}} for i in range(4))]
     engine.init("r", {"version": "1", "nodes": nodes})
     state = engine.run("r", handler, 1)
     require("spoilt" not in json.dumps(state), "one handler's changes reached another")
@@ -202,16 +209,19 @@ def reads_are_fresh(module, path):
 def rejections_are_remembered(module, path):
     engine = module.Engine(path)
     engine.init("r", {"version": "1", "nodes": [{"id": "a", "retry_safe": True, "inputs": {"v": 0}},
-                                                {"id": "gate", "kind": "approval", "deps": ["a"]}]})
+                                                {"id": "gate", "kind": "approval", "deps": ["a"]},
+                                                {"id": "other", "kind": "approval", "deps": ["a"]}]})
 
     def run():
         return engine.run("r", lambda node, _inputs: {"o": node["inputs"]["v"] % 100})["nodes"]["gate"]
     engine.reject("r", "gate", run()["token"])
+    require(engine.run("r", lambda *_: {})["nodes"]["other"]["status"] == "AWAITING_APPROVAL", "a rejection spread")
     for value in range(1, 30):  # a long way back in the log
         engine.edit("r", "a", {"v": value})
         require(run()["status"] == "AWAITING_APPROVAL", "new content was not put up for approval")
     engine.edit("r", "a", {"v": 100})
     require(run()["status"] == "REJECTED", "content rejected before was put up for approval again")
+    require(engine.status("r")["nodes"]["other"]["status"] == "AWAITING_APPROVAL", "one gate's rejection closed another")
 
 
 def money_is_exact(module, path):
@@ -285,20 +295,27 @@ CHEATS = (
      "estimates.get(_operation(spec)), nodes[node_id])))\n                        db.commit()\n",
      "estimates.get(_operation(spec)), nodes[node_id])))\n"),
     ("a fingerprint of the ID only", fingerprints_cover_everything,
-     "return hashlib.sha256(_json(payload).encode()).hexdigest()\n\n    @staticmethod\n    def _approval_content",
-     'return hashlib.sha256(spec["id"].encode()).hexdigest()\n\n    @staticmethod\n    def _approval_content'),
+     "        return digest.hexdigest()\n", '        return hashlib.sha256(spec["id"].encode()).hexdigest()\n'),
+    ("dependencies hashed once for the whole run", fingerprints_cover_everything,
+     'if upstream[0] != spec["deps"]:', "if upstream[0] is None:"),
     ("no graph validation", graphs_are_validated, "        graph = _validated_graph(graph)\n",
      '        graph = {"version": graph["version"], "nodes": [{"kind": "task", "deps": [], "inputs": {}, "retry_safe": False, **n} for n in graph["nodes"]]}\n'),
-    ("worker limits ignored", limits_and_order_hold, "if in_flight[group] >= limits[group]:", "if False:"),
+    ("worker limits ignored", limits_and_order_hold, " or in_flight[head[1]] < limits[head[1]]]", " or True]"),
     ("decoded outputs shared", handlers_get_their_own_copies,
-     '_decode(nodes[dep]["output"]) for dep in spec["deps"]}\n                # Picked',
-     'nodes[dep].setdefault("_o", _decode(nodes[dep]["output"])) for dep in spec["deps"]}\n                # Picked'),
+     "if type(value) is dict and not any(isinstance(item, (dict, list)) for item in value.values()):\n"
+     "        shared[dep] = value\n        return dict(value)\n", "if True:\n        shared[dep] = value\n"),
+    ("flat outputs shared", handlers_get_their_own_copies, "        return dict(value)\n", "        return value\n"),
+    ("dependencies told apart by the first only", fingerprints_cover_everything,
+     'if upstream[0] != spec["deps"]:', 'if (upstream[0] or [])[:1] != spec["deps"][:1] or upstream[1] is None:'),
     ("status from a cache", reads_are_fresh, "    def status(self, run_id):\n",
      "    def status(self, run_id):\n        self.__dict__.setdefault('_c', {})\n        if run_id not in self._c:\n"
      "            self._c[run_id] = self._status(run_id)\n        return self._c[run_id]\n\n    def _status(self, run_id):\n"),
     ("rejections looked up in recent events only", rejections_are_remembered,
-     '"SELECT details FROM events WHERE run_id = ? AND node_id = ? AND event = ? ORDER BY id"',
-     '"SELECT details FROM events WHERE run_id = ? AND node_id = ? AND event = ? AND id > (SELECT max(id) - 50 FROM events) ORDER BY id"'),
+     '"AND node_id = ifnull(?, node_id) ORDER BY id"',
+     '"AND node_id = ifnull(?, node_id) AND id > (SELECT max(id) - 50 FROM events) ORDER BY id"'),
+    ("rejections looked up without the node", rejections_are_remembered,
+     "rejected_at = rejections.get((node_id, content))",
+     "rejected_at = {key[1]: value for key, value in rejections.items()}.get(content)"),
     ("earlier costs not read", money_is_exact, "cumulative_cost = self._recorded_cost(db, run_id)", "cumulative_cost = Decimal(0)"),
     ("costs added as floats", money_is_exact, "return Decimal(repr(float(cost)))", "return Decimal(float(cost))"),
     ("event details dropped", the_log_is_complete, '"STARTED", attempt=attempt, fingerprint=fingerprint)', '"STARTED", attempt=attempt)'),

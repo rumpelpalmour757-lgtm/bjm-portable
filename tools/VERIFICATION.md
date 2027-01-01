@@ -14,9 +14,11 @@
 - 脚本属性测试：`python3 -B -m unittest tests.test_properties`
 - 每条属性测试会跑很多个随机种子。失败时报告会写出种子号，用 `BJM_PROPERTY_SEED=<种子>` 只重放那一个。`BJM_PROPERTY_SCALE=10` 把每条的用例数乘 10，用来在本地多找反例。`BJM_EXHAUSTIVE=1` 把穷举的规模各加一个节点。
 - 把旧 bug 放回代码看测试能不能抓到：`python3 -B tools/mutation_replay.py`。它在临时目录里改代码，不动工作区；默认按 CPU 数并行，`--jobs 1` 逐个跑。开跑前先核对每条补丁都还对得上当前代码，对不上的一次列全。
-- 性能基线：`python3 -B benchmarks/baseline.py --out 结果.json`，测吞吐、P99、内存峰值、工作量计数和代码规模；`--root` 换一份代码，`--compare` 比较两次结果，`--growth` 看规模翻倍时用时怎么涨。约两分钟，机器要空闲。精简和提速之前的数据在 `benchmarks/results/phase2.json`，精简之后的在 `phase3.json`。计数每次都相同；用时会随机器漂移，隔一小时测同一份代码能差 10% 到 15%，所以两份文件只用来比计数、代码规模和成倍的变化。
+- 性能基线：`python3 -B benchmarks/baseline.py --out 结果.json`，测吞吐、P99、内存峰值、工作量计数和代码规模；`--root` 换一份代码，`--compare` 比较两次结果，`--growth` 看规模翻倍时用时怎么涨。约两分钟，机器要空闲。精简和提速之前的数据在 `benchmarks/results/phase2.json`，之后的在 `phase4.json`，两份用同一版脚本测。计数每次都相同；用时会随机器漂移，隔一小时测同一份代码能差 10% 到 15%，所以两份文件只用来比计数、代码规模和成倍的变化。
+- 提速之后仍和提速前一样：三个 AI 代理各写了新旧引擎的随机对比，共约 1 万组，核对结果、数据库里的行、指纹和事件顺序，包括中断和截止时间。已知的不同只有这些，都没有改：截止时间恰好落在写 `BUDGET_REACHED` 的那一刻，可能少记一条 `RUN_TIMEOUT`（两版都不会再启动任务）；Python 3.11 上，嵌套到将近一千层的输出，能处理的层数少一层；别的程序写进库里的花费事件，键名要是用转义写的，不再计入；库里有损坏的行时，`approve` 可能先存好决定再报错。
+- 变慢的地方：`worker_limits` 列了一两百个以上的操作时，每个任务多花约 0.1 到 0.3 毫秒；内存里最多多留一组上游输出。
 - 比较两份代码的速度：`python3 -B benchmarks/paired.py 旧代码目录`，两份交替着测，给出比值的区间。机器吵的时候，旧代码和它自己的副本比，`own_history` 也显示过 0.88 倍；先做这种对照，比它小的差别不算数。
-- 计时算不算数：`python3 -B benchmarks/contract.py --self-test`。`baseline.py` 每次先查这 12 条承诺（同步落盘、启动前先存 `RUNNING`、指纹齐全、并发上限、记住退回、花费精确等），有一条不成立就不出数字；`--self-test` 把引擎改坏 13 种，核对每种都被认出来。
+- 计时算不算数：`python3 -B benchmarks/contract.py --self-test`。`baseline.py` 每次先查这 12 条承诺（同步落盘、启动前先存 `RUNNING`、指纹齐全、并发上限、记住退回、花费精确等），有一条不成立就不出数字；`--self-test` 把引擎改坏 17 种，核对每种都被认出来。
 - 性能：`python3 -B benchmarks/bench_engine.py`，加 `--engine 某个/engine.py` 可以测别的版本，加 `--chain N` 测 N 个节点的链。
 
 ## 修过的 bug 和对应的属性测试
