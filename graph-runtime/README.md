@@ -30,7 +30,7 @@ python3 workflow.py --db "$bjm_demo_db" --run-id demo events
 
 `--fail-before review-b` 在第二章审查的模拟调用开始前制造失败。第一次 `run` 后以 `status` 的节点状态判断结果，命令正常退出只表示返回了运行信息。随后几个命令启动新的进程，使用同一个 SQLite 文件继续工作。
 
-任务图的节点只认 `id`、`kind`、`deps`、`inputs`、`retry_safe`、`retry_on_interrupt` 这几个键。看着像把它们写错的键（例如 `depends_on`、`dependsOn`、`needs`，以及没写 `kind`、却写着 `approval` 的 `type`），`init` 报错退出并点出应该是哪个，免得先后顺序或审批被悄悄丢掉；别的键（例如 `title`、`note`）忽略。
+任务图的节点只认 `id`、`kind`、`deps`、`inputs`、`retry_safe`、`retry_on_interrupt` 这几个键。看着像把它们写错的键（例如 `depends_on`、`dependsOn`、`dependancies`、`needs`、字母写反的 `dpes`，以及没写 `kind`、却写着 `approval` 的 `type` 或 `node_type`），`init` 报错退出并点出应该是哪个，免得先后顺序或审批被悄悄丢掉；别的键（例如 `title`、`note`）忽略。同一个对象里写了两遍的键也报错退出（任务图文件，以及 `edit`、`resolve` 的 JSON 都查），因为读的时候只会留下最后一个。
 
 数据库要先用 `init` 建好。`init` 以外的命令遇到不存在的文件，或者没有初始化过的文件（空文件，或者别的程序建的、`user_version` 为 0 的 SQLite 库），都报错退出，退出码 2，不改这个文件，也不留下锁文件 `<数据库文件名>.lock`。`run` 在打开数据库以前就检查 `--workers`、`--claude-workers`、`--codex-workers` 是不是正整数，以及 `--max-cost-usd`、`--call-cost-estimate-usd`、`--run-timeout` 是不是有限正数（`--call-cost-estimate-usd` 还须和 `--max-cost-usd` 一起给）；`approve` / `reject` 也会在开库前检查可选的 `--by`、`--note`、`--reason` 是否非空。在 Python 里直接用 `Engine(路径)` 仍和以前一样，遇到没初始化的库会建表；要和命令行一样只认已经初始化的库，写成 `Engine(路径, initialize=False)`。命令行入口会在启动时重配 `stdout`/`stderr` 为 UTF-8，确保 Windows GBK 控制台下也能正确输出中文与符号 JSON。
 

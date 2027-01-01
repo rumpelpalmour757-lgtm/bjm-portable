@@ -119,7 +119,6 @@ def grounded(quote, candidate):
     """Accept non-empty verbatim substrings containing at least one letter, CJK character, or digit."""
     return (
         isinstance(quote, str)
-        and bool(quote)
         and quote in candidate
         and any(unicodedata.category(ch)[0] in "LN" for ch in quote)
     )
@@ -411,11 +410,10 @@ def codex_node_problem(node):
     effort = inputs.get("reasoning_effort")
     if effort is not None and effort not in CODEX_REASONING_LEVELS:
         return f"{node_id}: Codex review reasoning_effort must be one of {', '.join(CODEX_REASONING_LEVELS)}"
-    if "timeout_seconds" in inputs and inputs["timeout_seconds"] is not None:
-        try:
-            validate_timeout(inputs["timeout_seconds"], label="timeout_seconds")
-        except ValueError as exc:
-            return f"{node_id}: Codex review {exc}"
+    try:
+        validate_timeout(inputs.get("timeout_seconds"))
+    except ValueError as exc:
+        return f"{node_id}: Codex review {exc}"
     problem = cross_model_problem(inputs, model)
     if problem is not None:
         return f"{node_id}: Codex review {problem}"
@@ -426,7 +424,7 @@ def _parse_codex_report(text, candidate):
     """Parse and ground-check the structured JSON output produced by codex exec."""
     try:
         payload = json.loads(text)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise CodexReportError(f"Codex output is not valid JSON: {exc}") from exc
     if not isinstance(payload, dict) or set(payload.keys()) != {"findings"}:
         raise CodexReportError("Codex output must be an object with only a findings key")

@@ -15,6 +15,24 @@
 - `timeout_seconds` 写成几百位的整数时（`graph-runtime/reviewers.py`），原来打出 Python 内部错误；现在和别的超出范围的数一样，报 `must be > 0 and <= 3600 seconds`。
 - 任务图里的键写错会丢掉先后顺序（`graph-runtime/engine.py`）：`deps` 写成 `depends_on`、`dependsOn`、`needs`，或者审批节点的 `kind` 写成 `type`，`init` 原来照收，键被悄悄丢掉，该等审批的任务不等审批就跑。现在看着像写错的键，`init` 报错退出，点出是哪个节点、应该是哪个键；`title`、`note` 这类不像的键照旧忽略。**原来能登记的图可能因此登记不了**，照提示改键名即可；已经登记的运行不受影响。
 - 审稿程序已经结束、它留下的子进程还占着输出时（`graph-runtime/reviewers.py`），执行器原来一直等到超时，付过费的报告丢掉。现在已经收到输出、又连续 5 秒没有新输出的，就收下报告；Linux、macOS 上同时结束留下的那一组进程，取消和超时时也一样清理。一点输出都没有的照旧等到超时，因为可能是留下的进程在干活。另开了会话的子进程，以及 Windows 上留下的子进程，不会被结束。真实的 Claude Code、Codex CLI 会不会这样，没有验证。
+- 测试：新加状态机随机会话（`graph-runtime/tests/test_state_model.py`）和外部输入边界（两处 `test_boundaries.py`）的属性测试，找到六类问题，都已修（下一条），见仓库里的 `tools/VERIFICATION.md` 反例 7 到 12。
+- 修掉六类问题。**原来能登记的任务图、能判定的检查点可能因此报错**，照提示改键名即可：
+  - 检查点里 `external_action`、`revision_count`、`max_revisions`、`requires_isolation` 换了写法（例如 `externalAction`），原来被悄悄忽略，没有审批或隔离审查也判 `READY`；现在报错（`scripts/workflow.py`）。
+  - 任务图里同一个键写了两遍，原来只留最后一个，`deps` 里的审批可能因此丢掉；现在报错，`edit`、`resolve` 也一样（`graph-runtime/workflow.py`）。
+  - `dpes`、`kidn` 这类字母写反的键，以及 `dependancies`、`node_type: approval` 等，原来被忽略，任务不等审批就跑；现在报错（`graph-runtime/engine.py`）。
+  - Claude 报的费用或用时是超出浮点数范围的整数时，原来丢掉整份报告；现在只当作没有报（`graph-runtime/claude_review.py`）。
+  - 变体选择符、韩文填充符这类不显示的字符原来能藏住版本标记；现在比较时忽略，只有这类字符的文件算空文件（`scripts/blind_review.py`）。
+  - 命令行参数和 Codex 报告里嵌套极深的 JSON，原来是 Python 内部错误；现在是普通报错。
+- 性能基线：新加 `benchmarks/baseline.py`、`benchmarks/contract.py` 和第一份数据 `benchmarks/results/phase2.json`（只在仓库里，不在 ZIP 里），见 `tools/VERIFICATION.md`。
+- 精简内部代码，行为不变：有效代码 2272 行减到 2194 行，分支 749 个减到 699 个。合并了审批记录、花费读取、节点收尾、审稿调用和报告校验里的重复写法，删掉只有测试在用的包装函数和永远不触发的判断。
+- 提速，结果、指纹、事件顺序和每次落盘的时机不变（`graph-runtime/engine.py`）：
+  - 几个任务读同一批上游时，上游只编码、哈希一次，纯文字的输出也只解析一次。每层 64 个任务、每份 100 KB 时约快 11 倍，每层 12 个时约 3 倍。
+  - 给操作限了并发时，不再每完成一个任务就重扫全部排队的任务。10000 个任务时约快 7 倍，1000 个时约 1.5 倍。
+  - 审批和花费只读相关的行。已有 4 万条事件的运行约快 2.5 到 3.5 倍，400 个审批约 1.5 倍。
+  - 普通的独立任务和串行任务没有变快：时间主要花在每个任务前后的两次落盘，这是崩溃后不重复付费的保证，没有动。
+- 合并 `run` 的参数检查（`graph-runtime/workflow.py`），去掉两个脚本输出编码设置里多余的判断；报错文字和顺序不变。
+- 新加 `benchmarks/paired.py`：交替测两份代码，避免把机器变慢当成代码变慢（只在仓库里，不在 ZIP 里）。
+- `tools/mutation_replay.py` 有一条补丁对不上改过的 `reviewers.py`，跑到那里就退出；已改好，并改为先核对全部补丁、再并行跑。
 - 更正 v1.14.0 一节里自动合并开关的说法：`AUTO_MERGE` 要设为 `on` 才启用，原来写反了。
 
 ## v1.14.0

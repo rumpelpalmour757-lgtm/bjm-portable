@@ -16,6 +16,9 @@ SEPARATOR_RUNS = re.compile(r"/+")
 DOT_SEGMENTS = re.compile(r"(?<![^/])\./")
 WHITESPACE = re.compile(r"\s+")
 MARKER_EDGES = re.compile(r"^[\s/]+|[\s/]+$")
+# What Unicode calls default ignorable (drawn as nothing) outside category Cf: joiners, fillers, variation selectors.
+IGNORABLE = (("\u034f", "\u034f"), ("\u115f", "\u1160"), ("\u17b4", "\u17b5"), ("\u180b", "\u180f"), ("\u2060", "\u206f"),
+             ("\u3164", "\u3164"), ("\ufe00", "\ufe0f"), ("\uffa0", "\uffa0"), ("\ufff0", "\ufff8"), ("\U000e0000", "\U000e0fff"))
 JSON_ESCAPE = re.compile(r'\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))')
 JSON_ESCAPED = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 
@@ -24,8 +27,12 @@ def encode_json(value):
     return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
+def invisible(character):
+    return unicodedata.category(character) == "Cf" or any(low <= character <= high for low, high in IGNORABLE)
+
+
 def drop_format_characters(value):
-    table = {ord(character): None for character in set(value) if unicodedata.category(character) == "Cf"}
+    table = {ord(character): None for character in set(value) if invisible(character)}
     return value.translate(table) if table else value
 
 
@@ -35,7 +42,8 @@ def tidy_separators(value):
 
 def normalize(value):
     """Fold case, full-width forms, invisible characters and path separators the same way."""
-    value = unicodedata.normalize("NFKC", value).casefold()
+    # Dropped first as well: an invisible character between a letter and its accent would keep them apart.
+    value = unicodedata.normalize("NFKC", drop_format_characters(value)).casefold()
     return tidy_separators(drop_format_characters(value).replace("\\", "/"))
 
 
@@ -82,8 +90,7 @@ def read_inputs(brief_path, baseline_path, candidate_path, identity_markers):
     paths = {"brief": brief_path, "baseline": baseline_path, "candidate": candidate_path}
     texts = {role: read_text(role, path) for role, path in paths.items()}
     markers = set()
-    for value in (*identity_markers, *(str(path) for path in (baseline_path, candidate_path)),
-                  *(path.name for path in (baseline_path, candidate_path))):
+    for value in (*identity_markers, str(baseline_path), str(candidate_path), baseline_path.name, candidate_path.name):
         markers.update(marker_forms(value))
     for role, value in texts.items():
         if not drop_format_characters(value).strip():

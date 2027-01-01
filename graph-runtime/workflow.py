@@ -54,10 +54,20 @@ def demo_handler(fail_before):
     return handle
 
 
+def _unique_keys(pairs):
+    """Refuse a repeated key: Python would keep only the last, and a repeated deps could drop an approval."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key!r}")
+        result[key] = value
+    return result
+
+
 def object_argument(value):
     try:
-        data = json.loads(value)
-    except json.JSONDecodeError as error:
+        data = json.loads(value, object_pairs_hook=_unique_keys)
+    except (ValueError, RecursionError) as error:
         raise argparse.ArgumentTypeError(str(error)) from error
     if not isinstance(data, dict):
         raise argparse.ArgumentTypeError("provide a JSON object")
@@ -112,7 +122,6 @@ def parser_for_cli():
 
 def check_review_nodes(nodes, remedy):
     """Stop before any branch runs when a review node's own declaration is unusable."""
-    reviews = []
     for node in nodes:
         if node["kind"] != "task":
             continue
@@ -120,14 +129,12 @@ def check_review_nodes(nodes, remedy):
         adapter = get_reviewer(operation)
         if adapter is None:
             continue
-        reviews.append(node)
         problem = adapter["problem"](node)
         if problem is not None:
             if operation == OPERATION:
                 raise ValueError(f"{node['id']}: Claude review {problem}; {remedy}")
             prefix = "" if problem.startswith(f"{node['id']}:") else f"{node['id']}: "
             raise ValueError(f"{prefix}{problem}; {remedy}")
-    return reviews
 
 
 def _resolve_cli_executable(binary_name, label):
@@ -143,25 +150,17 @@ def _resolve_cli_executable(binary_name, label):
 
 def _invoke_reviewer(runner, executable, node, dependencies, cancel_event):
     try:
-        params = inspect.signature(runner).parameters
-        accepts_cancel = "cancel_event" in params or any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-        )
-        positional_count = sum(
-            1 for p in params.values()
-            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-            and p.name != "cancel_event"
-        )
+        params = inspect.signature(runner).parameters.values()
     except (TypeError, ValueError):
-        accepts_cancel = False
-        positional_count = 3
-    if positional_count == 2:
-        if accepts_cancel:
-            return runner(node, dependencies, cancel_event=cancel_event)
-        return runner(node, dependencies)
-    if accepts_cancel:
-        return runner(executable, node, dependencies, cancel_event=cancel_event)
-    return runner(executable, node, dependencies)
+        params = ()  # a signature that cannot be read gets the three documented arguments
+    positional = [p for p in params
+                  if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                  and p.name != "cancel_event"]
+    arguments = (node, dependencies) if len(positional) == 2 else (executable, node, dependencies)
+    options = {}
+    if any(p.name == "cancel_event" or p.kind == inspect.Parameter.VAR_KEYWORD for p in params):
+        options["cancel_event"] = cancel_event
+    return runner(*arguments, **options)
 
 
 def run_tasks(engine, args, *, claude_command=None, codex_command=None, cancel_event=None):
@@ -225,23 +224,20 @@ def run_tasks(engine, args, *, claude_command=None, codex_command=None, cancel_e
     )
 
 
+def _require_positive(args, kind, *options):
+    for option in options:
+        value = getattr(args, option)
+        if value is not None and not 0 < value < math.inf:  # also refuses nan
+            raise ValueError(f"--{option.replace('_', '-')} must be a positive {kind}")
+
+
 def _validate_run_options(args):
     # Checked before the database is opened, so a bad limit leaves the file as it was.
-    if args.workers < 1:
-        raise ValueError("--workers must be a positive integer")
-    if args.claude_workers is not None and args.claude_workers < 1:
-        raise ValueError("--claude-workers must be a positive integer")
-    if args.codex_workers is not None and args.codex_workers < 1:
-        raise ValueError("--codex-workers must be a positive integer")
-    if args.max_cost_usd is not None and (not math.isfinite(args.max_cost_usd) or args.max_cost_usd <= 0):
-        raise ValueError("--max-cost-usd must be a positive number")
-    estimate = args.call_cost_estimate_usd
-    if estimate is not None and (not math.isfinite(estimate) or estimate <= 0):
-        raise ValueError("--call-cost-estimate-usd must be a positive number")
-    if estimate is not None and args.max_cost_usd is None:
+    _require_positive(args, "integer", "workers", "claude_workers", "codex_workers")
+    _require_positive(args, "number", "max_cost_usd", "call_cost_estimate_usd")
+    if args.call_cost_estimate_usd is not None and args.max_cost_usd is None:
         raise ValueError("--call-cost-estimate-usd requires --max-cost-usd")
-    if args.run_timeout is not None and (not math.isfinite(args.run_timeout) or args.run_timeout <= 0):
-        raise ValueError("--run-timeout must be a positive number")
+    _require_positive(args, "number", "run_timeout")
 
 
 def _validate_decision_options(args):
@@ -273,7 +269,7 @@ def main():
         run_id = args.run_id
         if args.command == "init":
             # utf-8-sig accepts the byte order mark that Windows PowerShell 5.1 writes for "UTF8".
-            graph = json.loads(args.graph.read_text(encoding="utf-8-sig"))
+            graph = json.loads(args.graph.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_keys)
             engine.init(run_id, graph, check=lambda nodes: check_review_nodes(nodes, "correct the graph"))
         elif args.command == "run":
             if args.fail_before and args.fail_before not in engine.status(run_id)["nodes"]:
@@ -300,7 +296,7 @@ def main():
     except (KeyError, OSError, RuntimeError, ValueError, sqlite3.Error) as error:
         parser.exit(2, f"workflow: {error}\n")
     finally:
-        if on_main and previous_sigterm is not None:
+        if previous_sigterm is not None:
             signal.signal(signal.SIGTERM, previous_sigterm)
     print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
 

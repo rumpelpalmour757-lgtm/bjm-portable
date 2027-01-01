@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 from threading import Event
@@ -169,6 +170,38 @@ class SchedulingTests(unittest.TestCase):
             with patch.object(engine.Engine, "_approval_content", staticmethod(content)):
                 runner.run("r", lambda spec, inputs: None)
         self.assertEqual(seen, {gate: gates[:index] for index, gate in enumerate(gates)})
+
+    def test_handlers_that_share_dependencies_get_their_own_copies(self):
+        """Dependencies are hashed and decoded once for neighbouring tasks; no task may notice."""
+        outputs = {"flat": {"text": "\u6587\u5b57", "number": 1, "none": None}, "nested": {"text": "t", "list": [1, {"k": []}]},
+                   "plain": "text", "list": [1, 2], "null": None, "empty": {}}
+        groups = (["flat", "nested"], ["nested", "flat"], list(outputs), ["plain"], ["null", "empty"])
+        readers = {f"r{index}-{copy}": deps for index, deps in enumerate(groups) for copy in range(3)}
+        graph = {"version": "1", "nodes": [*({"id": name} for name in outputs),
+                                           *({"id": name, "deps": deps} for name, deps in readers.items())]}
+
+        def handle(node, inputs):
+            if node["id"] in outputs:
+                return outputs[node["id"]]
+            seen = json.dumps(inputs)
+            for value in inputs.values():
+                if isinstance(value, dict):
+                    for item in value.values():
+                        if isinstance(item, list):
+                            item.append("spoilt")
+                    value["spoilt"] = True
+                elif isinstance(value, list):
+                    value.append("spoilt")
+            inputs.clear()
+            return seen
+
+        for workers in (1, 4):
+            with self.subTest(workers=workers), tempfile.TemporaryDirectory() as directory:
+                runner = engine.Engine(Path(directory) / "workflow.db")
+                runner.init("r", graph)
+                nodes = runner.run("r", handle, workers=workers)["nodes"]
+                for name, deps in readers.items():
+                    self.assertEqual(json.loads(nodes[name]["output"]), {dep: outputs[dep] for dep in deps})
 
     def test_invalid_worker_limits_stop_before_the_database_changes(self):
         graph = {"version": "invalid", "nodes": [{"id": "review", "inputs": {"operation": "claude-review"}}]}

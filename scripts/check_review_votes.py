@@ -9,11 +9,10 @@ import sys
 
 def _utf8_stdio():
     for stream, mode in ((sys.stdout, "strict"), (sys.stderr, "replace")):
-        if stream is not None and hasattr(stream, "reconfigure"):
-            try:
-                stream.reconfigure(encoding="utf-8", errors=mode)
-            except (AttributeError, OSError, ValueError):
-                pass
+        try:
+            stream.reconfigure(encoding="utf-8", errors=mode)
+        except (AttributeError, OSError, ValueError):  # AttributeError: no stream, or one that cannot be reconfigured
+            pass
 
 
 def unique_keys(pairs):

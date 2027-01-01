@@ -907,10 +907,10 @@ class GroundingProperties(unittest.TestCase):
             envelope = json.dumps({"type": "result", "subtype": "success", "is_error": False,
                                    "session_id": "s", "structured_output": {"findings": [finding]}})
             if expected and quote.strip():
-                self.assertEqual(claude_review._parse_report(envelope, candidate)[1], [finding])
+                self.assertEqual(claude_review._parse_report_with_metrics(envelope, candidate)[1], [finding])
             else:
                 with self.assertRaises(claude_review.ClaudeReportError):
-                    claude_review._parse_report(envelope, candidate)
+                    claude_review._parse_report_with_metrics(envelope, candidate)
 
         for_all(self, 600, body)
 

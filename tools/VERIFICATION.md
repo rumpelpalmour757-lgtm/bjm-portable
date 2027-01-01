@@ -9,9 +9,16 @@
 - 引擎属性测试：`python3 -B -m unittest discover -s graph-runtime/tests -p 'test_properties.py'`
 - 引擎不变量：`python3 -B -m unittest discover -s graph-runtime/tests -p 'test_invariants.py'`
 - 新旧引擎逐事件对照：`python3 -B -m unittest discover -s graph-runtime/tests -p 'test_differential.py'`。旧引擎是 `graph-runtime/tests/engine_v0_2_1.py`，v1.13.1 的 `engine.py` 的原样副本；第一项测试先核它的 SHA-256，改动过就报错。副本随包走，所以 CI 和解压的 ZIP 里也会真的比。要和别的版本比，用 `BJM_DIFF_BASE=<标签或提交>` 从 git 读那一版的引擎；读不到，或者读到的和正在测的一模一样，就跳过，并写明原因。
+- 状态机随机会话：`python3 -B -m unittest discover -s graph-runtime/tests -p 'test_state_model.py'`
+- 外部输入的边界：`python3 -B -m unittest discover -s graph-runtime/tests -p 'test_boundaries.py'` 和 `python3 -B -m unittest tests.test_boundaries`。名字里带 `counterexample` 的是反例 7 到 12 修好之前找到的最小例子。
 - 脚本属性测试：`python3 -B -m unittest tests.test_properties`
 - 每条属性测试会跑很多个随机种子。失败时报告会写出种子号，用 `BJM_PROPERTY_SEED=<种子>` 只重放那一个。`BJM_PROPERTY_SCALE=10` 把每条的用例数乘 10，用来在本地多找反例。`BJM_EXHAUSTIVE=1` 把穷举的规模各加一个节点。
-- 把旧 bug 放回代码看测试能不能抓到：`python3 -B tools/mutation_replay.py`。它在临时目录里改代码，不动工作区。
+- 把旧 bug 放回代码看测试能不能抓到：`python3 -B tools/mutation_replay.py`。它在临时目录里改代码，不动工作区；默认按 CPU 数并行，`--jobs 1` 逐个跑。开跑前先核对每条补丁都还对得上当前代码，对不上的一次列全。
+- 性能基线：`python3 -B benchmarks/baseline.py --out 结果.json`，测吞吐、P99、内存峰值、工作量计数和代码规模；`--root` 换一份代码，`--compare` 比较两次结果，`--growth` 看规模翻倍时用时怎么涨。约两分钟，机器要空闲。精简和提速之前的数据在 `benchmarks/results/phase2.json`，之后的在 `phase4.json`，两份用同一版脚本测。计数每次都相同；用时会随机器漂移，隔一小时测同一份代码能差 10% 到 15%，所以两份文件只用来比计数、代码规模和成倍的变化。
+- 提速之后仍和提速前一样：三个 AI 代理各写了新旧引擎的随机对比，共约 1 万组，核对结果、数据库里的行、指纹和事件顺序，包括中断和截止时间。已知的不同只有这些，都没有改：截止时间恰好落在写 `BUDGET_REACHED` 的那一刻，可能少记一条 `RUN_TIMEOUT`（两版都不会再启动任务）；Python 3.11 上，嵌套到将近一千层的输出，能处理的层数少一层；别的程序写进库里的花费事件，键名要是用转义写的，不再计入；库里有损坏的行时，`approve` 可能先存好决定再报错。
+- 变慢的地方：`worker_limits` 列了一两百个以上的操作时，每个任务多花约 0.1 到 0.3 毫秒；内存里最多多留一组上游输出。
+- 比较两份代码的速度：`python3 -B benchmarks/paired.py 旧代码目录`，两份交替着测，给出比值的区间。机器吵的时候，旧代码和它自己的副本比，`own_history` 也显示过 0.88 倍；先做这种对照，比它小的差别不算数。
+- 计时算不算数：`python3 -B benchmarks/contract.py --self-test`。`baseline.py` 每次先查这 12 条承诺（同步落盘、启动前先存 `RUNNING`、指纹齐全、并发上限、记住退回、花费精确等），有一条不成立就不出数字；`--self-test` 把引擎改坏 17 种，核对每种都被认出来。
 - 性能：`python3 -B benchmarks/bench_engine.py`，加 `--engine 某个/engine.py` 可以测别的版本，加 `--chain N` 测 N 个节点的链。
 
 ## 修过的 bug 和对应的属性测试
@@ -45,6 +52,12 @@
 | v1.5.1 | 全角、大小写、零宽字符、空白、反斜杠、重复或带 `./` 的斜杠、JSON 转义、网址编码让版本标记漏过 | `BlindReviewProperties` |
 | v1.5.1 | 只有 BOM、零宽字符或空白的文件不算空 | `BlindReviewProperties` |
 | v1.8.1 | 带 BOM 的选票被拒；嵌套极深的 JSON 抛出内部错误 | `ReviewVoteProperties` |
+| v1.13.1 | 旧库里的花费只存在输出里，`edit` 清掉输出就丢了 | `test_boundaries.NumberProperties` |
+| 未发布 | 写错或借来的节点键被丢掉，先后顺序或审批跟着没了 | `GraphFileProperties` |
+| 未发布 | 带 BOM 的任务图、检查点被拒 | `GraphFileProperties`、`CheckpointKeyProperties` |
+| 未发布 | 几百位的 `timeout_seconds` 打出内部错误 | `test_boundaries.NumberProperties` |
+| 未发布 | 换了写法的停止、阻塞原因被丢掉，停下的任务判成 `READY` | `CheckpointKeyProperties` |
+| 防备 | `edit` 没有重置下游；中断后重做不可重试的工作；`RUNNING` 没存就启动；操作只存了一半；操作没记日志 | `StateMachineProperties` |
 
 ## 隐式不变量
 
@@ -73,6 +86,13 @@
 | I19 | 加一个非必需的检查，不论证据是什么，都不改变 `evaluate` 的结论 | 随机 600 例 | 成立 |
 | I20 | 证据绑定的版本和当前版本不同时，结果是 `STALE`，不会是 PASS | 随机 300 例 | 成立 |
 | I21 | `fingerprint` 按 64 KiB 分块读，结果等于整个文件的 SHA-256（含正好跨块边界的大小） | 随机 40 例 | 成立 |
+| I22 | 只凭事件日志就能重放出每个节点的状态、尝试次数和修订号，而且每一步都是允许的转换 | 随机 100 段会话，每段 14 个操作，混合 `run`、`edit`、`retry`、`resolve`、`approve`、`reject`，同一个库里两次运行交错 | 成立 |
+| I23 | 被拒绝的操作不改数据库的任何一行 | 同上 | 成立 |
+| I24 | 不是 `PENDING` 的节点，依赖全部是 `SUCCEEDED`；同一个库里别的运行不受影响 | 同上 | 成立 |
+| I25 | 不可重试的任务，可能有外部影响的执行最多一次（`InputRejected` 承诺没有影响，不算） | 同上，加上 I26 的崩溃 | 成立 |
+| I26 | 进程死在任何一条数据库语句或提交上，留下的状态仍满足 I22、I24、I25，下一次 `run` 之后没有节点停在 `RUNNING` | 随机 100 段会话，每段 10 次，在随机的语句上中断；是模拟的，不是真的杀进程或断电 | 成立 |
+| I27 | Claude、Codex 返回任何 JSON，适配器要么读出有据的报告，要么报自己的错误 | 随机各 2000 例 | 成立（反例 7、10 已修） |
+| I28 | 收票计数：每票恰好算一次，按版本算，不受 A、B 对调影响 | 随机 300 例 | 成立 |
 
 ## 反例
 
@@ -117,6 +137,49 @@
 - 原因：花费按浮点数累加，三个 0.7 加起来略小于 2.1，没有“达到上限”。换成 `math.fsum` 也不够：0.7 这个浮点数本身就略小于 0.7。
 - 修法：每笔花费和上限都按写出来的十进制数（`repr`）换成 `Decimal` 再累加、再比较；写进事件的仍是普通数字。
 - 测试：`BudgetProperties` 的 `test_a_budget_worth_n_calls_starts_n_calls`，三个固定例加随机的价格、次数和续跑位置。
+
+反例 7 到 12 是同一批找到、同一批修的（v1.14.0 之后）。下面写的“行为”都是修之前的。测试在两处 `test_boundaries.py`。
+
+### 反例 7（v1.14.0 之后已修）：CLI 报的整数超出浮点数范围，付过费的报告丢掉
+
+- 复现：Claude 的结果里 `total_cost_usd` 或 `duration_ms` 是 `10**309` 这样的整数，其余都正常。
+- 行为：`claude_review._extract_metrics` 抛出 `OverflowError`，有效的报告丢掉；调用本来就失败时，真正的原因也被它盖住。引擎（v1.14.0）和 `timeout_seconds` 修过同样的问题，这里漏了。真实 CLI 没见过这样的数。
+- 修法：改用引擎的 `_valid_cost`，放不进浮点数的当作没有报。
+
+### 反例 8（v1.14.0 之后已修）：键里两个字母写反，审批没了
+
+- 复现：`{"id": "send", "dpes": ["gate"]}`，`init` 照收，`send` 不等 `gate` 就跑；`{"id": "gate", "kidn": "approval"}` 成了普通任务。
+- 原因：`_misspelled_node_key` 的相似度门槛是 0.8，四个字母的键写反两个只有 0.75。`deps`、`kind` 各有三种写反都漏，`retry_safe`、`retry_on_interrupt` 不漏。少写、多写一个字母都拦得住（已穷举）。
+- 修法：相邻两个字母写反也算写错。审查时又找到同类的 `dependancies`、`prerequisite`、`blocked_on`，以及写成 `node_type`、`tpye` 的审批，一并拦住。`required`、`dependents` 这类近似的普通键照收。用旧版登记过的运行不受影响，里面已经丢掉的审批也不会补回来。
+
+### 反例 9（v1.14.0 之后已修）：任务图里重复的键，审批没了
+
+- 复现：`{"id": "send", "deps": ["gate"], "deps": []}`，`gate` 是审批。Python 读 JSON 时留最后一个，`send` 不等审批就跑。
+- `scripts/` 下两个读 JSON 的脚本都拒绝重复的键，图执行器的 `init`、`edit`、`resolve` 不查。
+- 修法：三处都拒绝重复的键，嵌套在里面的也查。
+
+### 反例 10（v1.14.0 之后已修）：嵌套极深的 JSON 是 Python 内部错误
+
+- 复现一：命令行 `edit`、`resolve` 的参数是 20 万个 `[`，打出 `RecursionError`；`init` 读文件时没有这个问题。
+- 复现二：Codex 的最后一条消息是同样的内容，适配器抛 `RecursionError`；Claude 适配器会报成报告错误。节点照样停在失败状态，只是说不清原因。
+- 修法：两处都接住 `RecursionError`，报成普通错误。
+
+### 反例 11（v1.14.0 之后已修）：检查点里的关口换个写法就失效
+
+- 复现：`external_action` 写成 `externalAction`，没有审批也判 `READY`；`requires_isolation` 写成 `requiresIsolation`，没有隔离审查也判 `READY`；`max_revisions: 0` 写成 `maxRevisions: 0`，该停下的判成 `REVISE`。
+- 和已修的“停止原因换了写法”是同一类，那次只修了 `stop_reason`、`blocked_reason`。
+- 修法：这几个键（加上 `revision_count`）换写法、错一两个字母都报错；检查项上名字含 `isolat`、值为 `true` 的未知键也报错。**没有拦**换了说法的修订上限，例如 `maximum_revisions`、`revision_limit`，写在 `references/runtime.md`；它们最多让 `STOPPED` 变成 `REVISE`，不会变成 `READY`。代价是 `external_action_id` 这类紧贴着关口名字的备注键也会被拒。
+
+### 反例 12（v1.14.0 之后已修）：变体选择符能藏住版本标记
+
+- 复现：标记 `prodrun9`，材料里写 `prod<U+FE0F>run9`，看起来一样，盲评检查放行。
+- 原因：`drop_format_characters` 只去掉 Cf 类字符，U+FE0F 是 Mn 类。U+034F、U+180B、U+115F、U+3164、U+E0100 也一样。`references/blind-review.md` 的“查不到的写法”没有列出这一种。
+- 修法：Unicode 定为“默认可忽略”的字符全部去掉再比，归一化之前先去一遍。只有这类字符的文件现在算空文件。空字符、盲文空格 U+2800 仍然能藏住标记，已写进“查不到的写法”。另有一种不自然的写法反而从拦变成放行：标记末尾的字母后面夹一个不可见字符、再跟组合重音（显示出来是另一个字母）；没有那个不可见字符时，新旧版本都放行。
+
+### 存疑，没有写成测试
+
+- 任务图顶层的 `edges` 会被悄悄忽略，节点的 `parents`、`upstream`、`prereqs`、`depends_upon` 等叫法也会。要不要拦是设计取舍。
+- Codex 报告里重复的 `findings` 键只留最后一个，前面的意见会丢。
 
 ## 有意的差别
 
