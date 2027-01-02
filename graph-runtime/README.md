@@ -1,12 +1,12 @@
-# BJM 图工程原型 v0.2.2
+# BJM 图工程原型 v0.2.3
 
 用 BJM 的分工和验收思路跑一条可恢复的任务图。Python 标准库负责调度，SQLite 保存节点结果、审批状态和执行事件。每个数据库同一时间由一个本机进程调度，进程内可以并行跑分支。两章联审演示使用本地模拟调用，开箱即可复现分支失败和恢复。
 
 ## 快速运行
 
-本模块单独解压时，从模块根目录运行。它随 BJM 迁移包分发时，下面的逐条命令从 `bjm-portable/graph-runtime/` 目录运行（Linux/macOS 可用 `python3`，Windows 可用 `python`）。需要 Python 3.10 或更新版本。`v0.2.2`（随 BJM v1.14.0）改动后在 Linux 本地用 Python 3.10、3.11、3.12、3.13 各跑过一遍 `tests/` 的 128 项，全过、0 跳过，`demo.py` 跑通。提交 `cb07ac9` 在 GitHub Actions（run `51268226142`）上四个作业均成功：Ubuntu（Python 3.10 / 3.12 / 3.13）各 128 项全过；Windows Server 2025（Python 3.12）跑 128 项、跳过 14 项，其余通过；那以后只改了说明文字和一项测试。Windows 上跳过的测试所覆盖的行为未验证，macOS 未验证。上一版 `v0.2.1`（随 BJM v1.13.1）的提交 `960eeed` 在 GitHub Actions（run `47111987846`）上四个作业均成功：Ubuntu（Python 3.10 / 3.12 / 3.13）各 85 项全过；Windows Server 2025（Python 3.12）跑 85 项、跳过 14 项，其余通过。
+本模块单独解压时，从模块根目录运行。它随 BJM 迁移包分发时，下面的逐条命令从 `bjm-portable/graph-runtime/` 目录运行（Linux/macOS 可用 `python3`，Windows 可用 `python`）。需要 Python 3.10 或更新版本。`v0.2.3`（随 BJM v1.15.0）在 Linux 本地用 Python 3.10、3.11、3.12、3.13 各跑过 `tests/` 的 168 项，全过、0 跳过，`demo.py` 跑通。提交 `cdadfa7` 在 GitHub Actions（run `53171368305`）上四个作业均成功：Ubuntu（Python 3.10 / 3.12 / 3.13）各 168 项全过；Windows Server 2025（Python 3.12）跑 168 项、跳过 23 项，其余通过；那以后只改了说明文字和版本号。Windows 上跳过的测试所覆盖的行为未验证，macOS 未验证。
 
-本模块单独解压时，要用到完整迁移包的 2 项测试会跳过，并写明原因。`tests/engine_v0_2_1.py` 是上一版引擎的原样副本，只给新旧对照的测试（`tests/test_differential.py`）用，运行时用不到。
+本模块单独解压时，要用到完整迁移包的 2 项测试会跳过，并写明原因。`tests/engine_v0_2_1.py` 是 `v0.2.1`（随 BJM v1.13.1）引擎的原样副本，只给新旧对照的测试（`tests/test_differential.py`）用，运行时用不到。
 
 SQLite 数据库表结构保持 `PRAGMA user_version = 1` 不变，继续兼容 v0.1.9 及更早建出的运行库。
 
